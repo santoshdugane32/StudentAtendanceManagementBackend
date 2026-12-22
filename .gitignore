@@ -35,3 +35,15 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Logs ###
+*.log
+
+### Keys, Certificates & DB Dumps ###
+*.pem
+*.key
+*.jks
+*.p12
+*.pfx
+*.sql
+*.dump
