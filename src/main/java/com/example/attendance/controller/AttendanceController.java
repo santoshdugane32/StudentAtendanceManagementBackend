@@ -3,6 +3,7 @@ package com.example.attendance.controller;
 
 import com.example.attendance.dto.AttendanceRequest;
 import com.example.attendance.dto.AttendanceResponse;
+import com.example.attendance.exception.ExternalServiceException;
 import com.example.attendance.service.AttendanceService;
 import com.example.attendance.service.FaceRecognitionClient;
 import jakarta.validation.Valid;
@@ -46,7 +47,7 @@ public class AttendanceController {
     )
     @ResponseStatus(HttpStatus.CREATED)
     public AttendanceResponse markAttendanceByFace(
-            @RequestParam("file") MultipartFile file) throws IOException {
+            @RequestParam("file") MultipartFile file) {
 
         if (file.isEmpty()) {
             throw new IllegalArgumentException("Please upload a face image");
@@ -59,16 +60,23 @@ public class AttendanceController {
                     "Uploaded file must be an image");
         }
 
+        byte[] imageBytes;
+        try {
+            imageBytes = file.getBytes();
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("Unable to read the uploaded image file");
+        }
+
         Map<String, Object> result =
                 faceRecognitionClient.recognizeFace(
-                        file.getBytes(),
+                        imageBytes,
                         file.getOriginalFilename() == null
                                 ? "face.jpg"
                                 : file.getOriginalFilename(),
                         contentType
                 );
 
-        if (!Boolean.TRUE.equals(result.get("recognized"))) {
+        if (result == null || !Boolean.TRUE.equals(result.get("recognized"))) {
             throw new IllegalArgumentException(
                     "Student could not be recognized");
         }
@@ -76,8 +84,9 @@ public class AttendanceController {
         Object studentIdValue = result.get("student_id");
 
         if (!(studentIdValue instanceof Number)) {
-            throw new IllegalArgumentException(
-                    "Face service returned an invalid student ID");
+            throw new ExternalServiceException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Face recognition service returned an invalid student ID");
         }
 
         Long studentId = ((Number) studentIdValue).longValue();

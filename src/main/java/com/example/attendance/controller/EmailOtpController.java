@@ -1,4 +1,3 @@
-
 package com.example.attendance.controller;
 
 import com.example.attendance.service.EmailOtpService;
@@ -6,7 +5,6 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -25,21 +23,12 @@ public class EmailOtpController {
     public ResponseEntity<Map<String, String>> sendOtp(
             @Valid @RequestBody SendOtpRequest request) {
 
-        try {
-            emailOtpService.sendOtp(request.email());
+        emailOtpService.sendOtp(request.email());
 
-            return ResponseEntity.ok(Map.of(
-                    "message",
-                    "OTP sent successfully. Check your email."
-            ));
-
-        } catch (Exception exception) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of(
-                            "message",
-                            "Unable to send OTP. Check your email configuration."
-                    ));
-        }
+        return ResponseEntity.ok(Map.of(
+                "message",
+                "OTP sent successfully. Check your email."
+        ));
     }
 
     @PostMapping("/verify-otp")
@@ -53,10 +42,9 @@ public class EmailOtpController {
         );
 
         if (!verified) {
-            return ResponseEntity.badRequest().body(Map.of(
-                    "message",
+            throw new IllegalArgumentException(
                     "Invalid or expired OTP. Request a new OTP if necessary."
-            ));
+            );
         }
 
         return ResponseEntity.ok(Map.of(

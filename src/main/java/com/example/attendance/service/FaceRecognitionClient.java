@@ -1,14 +1,15 @@
-
 package com.example.attendance.service;
 
+import com.example.attendance.exception.ExternalServiceException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.stereotype.Service;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 import java.util.Map;
 
@@ -24,6 +25,7 @@ public class FaceRecognitionClient {
                 .build();
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> recognizeFace(
             byte[] imageBytes,
             String filename,
@@ -38,11 +40,34 @@ public class FaceRecognitionClient {
             }
         }).contentType(MediaType.parseMediaType(contentType));
 
-        return restClient.post()
-                .uri("/recognize-face")
-                .contentType(MediaType.MULTIPART_FORM_DATA)
-                .body(bodyBuilder.build())
-                .retrieve()
-                .body(Map.class);
+        try {
+            Map<String, Object> response = restClient.post()
+                    .uri("/recognize-face")
+                    .contentType(MediaType.MULTIPART_FORM_DATA)
+                    .body(bodyBuilder.build())
+                    .retrieve()
+                    .body(Map.class);
+
+            if (response == null) {
+                throw new ExternalServiceException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Face recognition service returned an empty response"
+                );
+            }
+
+            return response;
+        } catch (ResourceAccessException ex) {
+            throw new ExternalServiceException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Face recognition service is currently unavailable. Please try again later.",
+                    ex
+            );
+        } catch (RestClientException ex) {
+            throw new ExternalServiceException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Face recognition service failed to process the image. Please try again later.",
+                    ex
+            );
+        }
     }
 }

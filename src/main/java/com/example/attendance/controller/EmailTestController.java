@@ -4,6 +4,7 @@ package com.example.attendance.controller;
 import com.example.attendance.service.EmailService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -14,6 +15,7 @@ public class EmailTestController {
     private final EmailService emailService;
 
     @PostMapping("/test")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<String> sendTestEmail(
             @RequestParam String to) {
 
@@ -30,6 +32,7 @@ public class EmailTestController {
     }
 
     @GetMapping("/test-absence-notification")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<String> testAbsenceNotification(
             @RequestParam String to) {
 

@@ -4,6 +4,8 @@ package com.example.attendance.service;
 import com.example.attendance.entity.Role;
 import com.example.attendance.entity.Student;
 import com.example.attendance.entity.User;
+import com.example.attendance.exception.DuplicateResourceException;
+import com.example.attendance.exception.ResourceNotFoundException;
 import com.example.attendance.repository.StudentRepository;
 import com.example.attendance.repository.UserRepository;
 
@@ -59,19 +61,19 @@ public class StudentService {
                 .toLowerCase(Locale.ROOT);
 
         if (studentRepository.existsByRollNumber(rollNumber)) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "Roll number already exists."
             );
         }
 
         if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "This email already has a user account."
             );
         }
 
         if (studentRepository.findByEmailIgnoreCase(email).isPresent()) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "A student profile already exists for this email."
             );
         }
@@ -139,7 +141,7 @@ public class StudentService {
     public Student getStudentById(Long id) {
         return studentRepository.findById(id)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "Student not found with id: " + id
                         ));
     }
@@ -147,7 +149,7 @@ public class StudentService {
     public Student getStudentByEmail(String email) {
         return studentRepository.findByEmailIgnoreCase(email.trim())
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "No student profile found for your login email"
                         ));
     }
@@ -155,8 +157,23 @@ public class StudentService {
     public Student updateStudent(Long id, Student updatedStudent) {
         Student existing = getStudentById(id);
 
+        if (updatedStudent.getEmail() != null && !updatedStudent.getEmail().isBlank()) {
+            String newEmail = updatedStudent.getEmail().trim().toLowerCase(Locale.ROOT);
+            boolean emailChanged = existing.getEmail() == null
+                    || !existing.getEmail().equalsIgnoreCase(newEmail);
+
+            if (emailChanged && studentRepository.findByEmailIgnoreCase(newEmail).isPresent()) {
+                throw new DuplicateResourceException(
+                        "A student profile already exists for this email."
+                );
+            }
+
+            existing.setEmail(newEmail);
+        } else {
+            existing.setEmail(updatedStudent.getEmail());
+        }
+
         existing.setFullName(updatedStudent.getFullName());
-        existing.setEmail(updatedStudent.getEmail());
         existing.setDepartment(updatedStudent.getDepartment());
         existing.setYear(updatedStudent.getYear());
         existing.setSection(updatedStudent.getSection());

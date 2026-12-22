@@ -4,6 +4,7 @@ package com.example.attendance.service;
 import com.example.attendance.dto.TeacherCreateRequest;
 import com.example.attendance.entity.Role;
 import com.example.attendance.entity.User;
+import com.example.attendance.exception.DuplicateResourceException;
 import com.example.attendance.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -51,7 +52,7 @@ public class TeacherService {
         }
 
         if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "This email is already registered."
             );
         }

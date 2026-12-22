@@ -1,4 +1,3 @@
-
 package com.example.attendance.security;
 
 import com.example.attendance.service.JwtService;
@@ -6,6 +5,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -19,9 +19,13 @@ import java.util.List;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
+    private final SecurityErrorResponseWriter errorResponseWriter;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            SecurityErrorResponseWriter errorResponseWriter) {
         this.jwtService = jwtService;
+        this.errorResponseWriter = errorResponseWriter;
     }
 
     @Override
@@ -44,8 +48,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             if (!jwtService.isTokenValid(token)) {
                 SecurityContextHolder.clearContext();
-                response.sendError(
-                        HttpServletResponse.SC_UNAUTHORIZED,
+                errorResponseWriter.write(
+                        request,
+                        response,
+                        HttpStatus.UNAUTHORIZED,
                         "Invalid or expired JWT token"
                 );
                 return;
@@ -56,8 +62,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             if (email == null || role == null) {
                 SecurityContextHolder.clearContext();
-                response.sendError(
-                        HttpServletResponse.SC_UNAUTHORIZED,
+                errorResponseWriter.write(
+                        request,
+                        response,
+                        HttpStatus.UNAUTHORIZED,
                         "JWT token is missing required claims"
                 );
                 return;
@@ -77,9 +85,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         } catch (Exception exception) {
             SecurityContextHolder.clearContext();
-
-            response.sendError(
-                    HttpServletResponse.SC_UNAUTHORIZED,
+            errorResponseWriter.write(
+                    request,
+                    response,
+                    HttpStatus.UNAUTHORIZED,
                     "Invalid or expired JWT token"
             );
             return;

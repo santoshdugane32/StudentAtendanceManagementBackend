@@ -5,6 +5,8 @@ import com.example.attendance.dto.AttendanceResponse;
 import com.example.attendance.entity.Attendance;
 import com.example.attendance.entity.AttendanceStatus;
 import com.example.attendance.entity.Student;
+import com.example.attendance.exception.DuplicateResourceException;
+import com.example.attendance.exception.ResourceNotFoundException;
 import com.example.attendance.repository.AttendanceRepository;
 import com.example.attendance.repository.StudentRepository;
 import org.springframework.stereotype.Service;
@@ -33,7 +35,7 @@ public class AttendanceService {
 
         if (attendanceRepository.existsByStudent_IdAndDate(
                 request.studentId(), request.date())) {
-            throw new IllegalArgumentException(
+            throw new DuplicateResourceException(
                     "Attendance already exists for this student on this date");
         }
 
@@ -60,7 +62,7 @@ public class AttendanceService {
 
         Attendance attendance = attendanceRepository.findById(id)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "Attendance record not found: " + id));
 
         return toResponse(attendance);
@@ -94,7 +96,7 @@ public class AttendanceService {
 
         Attendance existing = attendanceRepository.findById(id)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "Attendance record not found: " + id));
 
         Student student = getStudent(request.studentId());
@@ -104,8 +106,8 @@ public class AttendanceService {
                         request.studentId(), request.date(), id);
 
         if (duplicate) {
-            throw new IllegalArgumentException(
-                    "Another attendance record already exists for this student on this date");
+            throw new DuplicateResourceException(
+                    "Attendance already exists for this student on this date");
         }
 
         existing.setStudent(student);
@@ -122,7 +124,7 @@ public class AttendanceService {
 
         Attendance existing = attendanceRepository.findById(id)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "Attendance record not found: " + id));
 
         attendanceRepository.delete(existing);
@@ -131,7 +133,7 @@ public class AttendanceService {
     private Student getStudent(Long studentId) {
         return studentRepository.findById(studentId)
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new ResourceNotFoundException(
                                 "Student not found: " + studentId));
     }
     @Transactional(readOnly = true)

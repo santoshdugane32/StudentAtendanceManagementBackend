@@ -5,6 +5,8 @@ import com.example.attendance.dto.RegisterRequest;
 import com.example.attendance.dto.LoginRequest;
 import com.example.attendance.entity.User;
 import com.example.attendance.repository.UserRepository;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -36,14 +38,14 @@ public class AuthService {
 
         User user = userRepository.findByEmail(request.getEmail())
                 .orElseThrow(() ->
-                        new IllegalArgumentException(
+                        new BadCredentialsException(
                                 "Invalid email or password"
                         )
                 );
 
         // Do not allow inactive accounts to log in.
         if (!user.isEnabled()) {
-            throw new IllegalArgumentException(
+            throw new DisabledException(
                     "Your account is not activated. Please activate it first."
             );
         }
@@ -51,7 +53,7 @@ public class AuthService {
         if (!passwordEncoder.matches(
                 request.getPassword(),
                 user.getPassword())) {
-            throw new IllegalArgumentException(
+            throw new BadCredentialsException(
                     "Invalid email or password"
             );
         }
