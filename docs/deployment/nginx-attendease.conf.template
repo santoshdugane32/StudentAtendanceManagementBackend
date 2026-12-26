@@ -1,0 +1,132 @@
+# =============================================================================
+# AttendEase — Reverse-Proxy Nginx Configuration TEMPLATE
+# =============================================================================
+# WARNING: TEMPLATE ONLY. Requires environment adaptation and security review
+# before use in staging or production.
+#
+# Do NOT commit real domains, certificate paths, AWS resource IDs, or secrets.
+# Replace every <PLACEHOLDER> before enabling.
+#
+# Assumes:
+#   - Frontend static bundle (built with HTTPS VITE_API_BASE_URL) is deployed
+#     to <FRONTEND_DIST_DIR>.
+#   - Spring Boot backend listens privately on 127.0.0.1:8081 with
+#     SERVER_FORWARD_HEADERS_STRATEGY=native.
+#   - FastAPI face service listens privately on 127.0.0.1:8000 (NOT proxied
+#     to the public internet; called only by Spring Boot).
+# =============================================================================
+
+# Redirect all plain HTTP traffic to HTTPS.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name <PUBLIC_DOMAIN>;
+
+    return 301 https://<PUBLIC_DOMAIN>$request_uri;
+}
+
+server {
+    # TLS / HTTP2 note: `listen ... ssl http2;` works on older Nginx (< 1.25.1)
+    # and is deprecated on Nginx >= 1.25.1, where you should use:
+    #   listen 443 ssl;
+    #   listen [::]:443 ssl;
+    #   http2 on;
+    # Verify syntax against your target Nginx version with `nginx -t`.
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name <PUBLIC_DOMAIN>;
+
+    # TLS certificates (replace with managed certificate paths, e.g. ACME/certbot).
+    ssl_certificate     <PATH_TO_FULLCHAIN_PEM>;
+    ssl_certificate_key <PATH_TO_PRIVKEY_PEM>;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    # Match Spring Boot multipart upload limit (6MB request / 5MB file).
+    client_max_body_size 6m;
+
+    # Hide Nginx version.
+    server_tokens off;
+
+    # --- Frontend static SPA & frontend-only security headers ---
+    # Nginx add_header inheritance rule: a location block inherits server-level
+    # add_header directives ONLY when the location defines NO add_header of its
+    # own. Frontend headers (including the SPA CSP and Permissions-Policy) are
+    # scoped here inside `location /` so `/api/` and `/health` do NOT inherit
+    # duplicate headers or override Spring Boot's stricter API CSP
+    # (`default-src 'none'; frame-ancestors 'none'; base-uri 'none'`).
+    #
+    # CSP placeholder note:
+    #   Replace <API_HOST> with hostname (and optional :port) ONLY — no scheme!
+    #   Example: if backend URL is https://api.campus.example, use `api.campus.example`.
+    #   (If frontend and backend share the same origin, 'self' alone is sufficient.)
+    # style-src includes 'unsafe-inline' because Frontend/src currently has 4
+    # inline style={{...}} attributes; tighten to 'self' once removed.
+    # media-src/img-src allow blob:/data: for live camera preview & canvas capture.
+    root <FRONTEND_DIST_DIR>;
+    index index.html;
+
+    location / {
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options    "nosniff" always;
+        add_header X-Frame-Options           "DENY" always;
+        add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy        "camera=(self), microphone=(), geolocation=()" always;
+        add_header Content-Security-Policy   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://<API_HOST>; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';" always;
+
+        try_files $uri $uri/ /index.html;
+    }
+
+    # --- Backend liveness endpoint (no DB/dependency check) ---
+    # Intentionally defines no add_header directives so Spring Boot's own
+    # security headers (including API-only CSP and HTTPS-only HSTS when
+    # SERVER_FORWARD_HEADERS_STRATEGY=native) pass through without duplication.
+    location = /health {
+        proxy_pass http://127.0.0.1:8081/health;
+        proxy_http_version 1.1;
+
+        # Overwrite untrusted client-supplied forwarding headers.
+        # Note: if placed behind an ALB/CDN, configure real_ip_header and
+        # set_real_ip_from strictly for that trusted proxy CIDR first.
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Forwarded-Port  $server_port;
+    }
+
+    # --- Spring Boot API proxy ---
+    # Intentionally defines no add_header directives so Spring Boot's own
+    # security headers (including API-only CSP and HTTPS-only HSTS when
+    # SERVER_FORWARD_HEADERS_STRATEGY=native) pass through without duplication.
+    location /api/ {
+        proxy_pass http://127.0.0.1:8081/api/;
+        proxy_http_version 1.1;
+
+        # Overwrite untrusted client-supplied forwarding headers so Spring Boot
+        # rate limiting and HSTS see verified values only.
+        # Note: if placed behind an ALB/CDN, configure real_ip_header and
+        # set_real_ip_from strictly for that trusted proxy CIDR first.
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Forwarded-Port  $server_port;
+
+        # Match backend face-service read timeout (30s) with modest margin.
+        proxy_connect_timeout 5s;
+        proxy_send_timeout    60s;
+        proxy_read_timeout    60s;
+    }
+
+    # Defense in depth only: the primary control is disabling SpringDoc via
+    # springdoc.api-docs.enabled=false and springdoc.swagger-ui.enabled=false
+    # in application-prod.yaml. Update this block if SpringDoc paths are customized.
+    location ~ ^/(swagger-ui|v3/api-docs) {
+        return 404;
+    }
+}
