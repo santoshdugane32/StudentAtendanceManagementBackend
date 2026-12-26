@@ -1,0 +1,101 @@
+-- AttendEase: Least-Privilege PostgreSQL Role & Grant Template (NON-EXECUTABLE BY DEFAULT)
+--
+-- THIS FILE IS A REVIEW TEMPLATE ONLY. Every SQL statement below is commented out
+-- so it cannot execute accidentally or overwrite existing roles/grants.
+--
+-- Prerequisites:
+--   Run the schema scripts FIRST using a dedicated administrator/migration owner role
+--   (never the runtime roles below):
+--     1. Backend/StudentAttendenceManageSystem/src/main/resources/db/000_baseline_schema.sql
+--     2. Backend/StudentAttendenceManageSystem/src/main/resources/db/fix_users_role_check.sql
+--     3. Backend/StudentAttendenceManageSystem/src/main/resources/db/create_teacher_assignments.sql
+--     4. FaceRecognitionService/sql/001_init_pgvector_and_student_faces.sql
+--
+-- Separation of duties:
+--   - Administrator / migration owner role: runs DDL, creates extensions (vector),
+--     owns tables/sequences, and runs backup/restore jobs.
+--   - Runtime backend role (<BACKEND_APP_ROLE>): NO SUPERUSER, NO CREATEDB,
+--     NO CREATEROLE, NO DDL, NO schema/database ownership, NO access to student_faces.
+--   - Runtime face-service role (<FACE_SVC_ROLE>): NO SUPERUSER, NO CREATEDB,
+--     NO CREATEROLE, NO DDL, NO access to users/attendance/settings/teacher_assignments,
+--     and column-level SELECT (id) ONLY on public.students (no student PII).
+--
+-- Before executing:
+--   1. Replace <DATABASE_NAME>, <BACKEND_APP_ROLE>, <FACE_SVC_ROLE>, and password placeholders.
+--   2. Store generated passwords in your secret manager / environment only; never commit them.
+--   3. Uncomment only the statements needed for your environment and review as a DBA.
+--
+-- ---------------------------------------------------------------------------
+-- 1. Revoke default PUBLIC schema creation rights (PostgreSQL 15+ does this by default)
+-- ---------------------------------------------------------------------------
+-- REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- REVOKE ALL ON DATABASE <DATABASE_NAME> FROM PUBLIC;
+--
+-- ---------------------------------------------------------------------------
+-- 2. Spring Boot Backend Runtime Role (<BACKEND_APP_ROLE>)
+--    Derived directly from repository/service operations:
+--      - users:               SELECT, INSERT, UPDATE (no DELETE used in application)
+--      - students:            SELECT, INSERT, UPDATE, DELETE (StudentService.deleteStudent)
+--      - attendance:          SELECT, INSERT, UPDATE, DELETE (AttendanceService.deleteAttendance)
+--      - attendance_settings: SELECT, INSERT, UPDATE (fixed id=1; no sequence; no DELETE)
+--      - teacher_assignments: SELECT, INSERT, DELETE (TeacherService replaces via deleteByTeacher_Id + saveAll)
+--      - student_faces:       NO grants needed (ON DELETE CASCADE on FK runs as table owner)
+--    Note: attendance.student_id has NO ON DELETE CASCADE, so deleting a student with
+--    existing attendance rows fails with FK violation (intended integrity behavior).
+-- ---------------------------------------------------------------------------
+-- CREATE ROLE <BACKEND_APP_ROLE> WITH
+--     LOGIN
+--     NOSUPERUSER
+--     NOCREATEDB
+--     NOCREATEROLE
+--     NOINHERIT
+--     NOREPLICATION
+--     PASSWORD 'replace_with_strong_unique_backend_password';
+--
+-- GRANT CONNECT ON DATABASE <DATABASE_NAME> TO <BACKEND_APP_ROLE>;
+-- GRANT USAGE ON SCHEMA public TO <BACKEND_APP_ROLE>;
+--
+-- GRANT SELECT, INSERT, UPDATE ON TABLE public.users TO <BACKEND_APP_ROLE>;
+-- GRANT USAGE, SELECT ON SEQUENCE public.users_id_seq TO <BACKEND_APP_ROLE>;
+--
+-- GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.students TO <BACKEND_APP_ROLE>;
+-- GRANT USAGE, SELECT ON SEQUENCE public.students_id_seq TO <BACKEND_APP_ROLE>;
+--
+-- GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.attendance TO <BACKEND_APP_ROLE>;
+-- GRANT USAGE, SELECT ON SEQUENCE public.attendance_id_seq TO <BACKEND_APP_ROLE>;
+--
+-- GRANT SELECT, INSERT, UPDATE ON TABLE public.attendance_settings TO <BACKEND_APP_ROLE>;
+--
+-- GRANT SELECT, INSERT, DELETE ON TABLE public.teacher_assignments TO <BACKEND_APP_ROLE>;
+-- GRANT USAGE, SELECT ON SEQUENCE public.teacher_assignments_id_seq TO <BACKEND_APP_ROLE>;
+--
+-- ---------------------------------------------------------------------------
+-- 3. FastAPI Face Recognition Service Runtime Role (<FACE_SVC_ROLE>)
+--    Derived directly from FaceRecognitionService/main.py & db.py:
+--      - pg_extension / SELECT 1 / pg_advisory_xact_lock: allowed by default (PUBLIC)
+--      - students:      SELECT (id) ONLY (existence check; zero PII exposure)
+--      - student_faces: SELECT, INSERT ONLY (no UPDATE or DELETE used in service)
+--      - All other tables (users, attendance, attendance_settings, teacher_assignments): NONE
+-- ---------------------------------------------------------------------------
+-- CREATE ROLE <FACE_SVC_ROLE> WITH
+--     LOGIN
+--     NOSUPERUSER
+--     NOCREATEDB
+--     NOCREATEROLE
+--     NOINHERIT
+--     NOREPLICATION
+--     PASSWORD 'replace_with_strong_unique_face_service_password';
+--
+-- GRANT CONNECT ON DATABASE <DATABASE_NAME> TO <FACE_SVC_ROLE>;
+-- GRANT USAGE ON SCHEMA public TO <FACE_SVC_ROLE>;
+--
+-- GRANT SELECT (id) ON TABLE public.students TO <FACE_SVC_ROLE>;
+-- GRANT SELECT, INSERT ON TABLE public.student_faces TO <FACE_SVC_ROLE>;
+-- GRANT USAGE, SELECT ON SEQUENCE public.student_faces_id_seq TO <FACE_SVC_ROLE>;
+--
+-- ---------------------------------------------------------------------------
+-- 4. Operational note on future migrations
+--    When new tables or sequences are added by the migration owner role,
+--    grant ONLY the minimum required privileges to the appropriate runtime role.
+--    Do NOT use ALTER DEFAULT PRIVILEGES ... GRANT ALL.
+-- ---------------------------------------------------------------------------
