@@ -3,6 +3,7 @@ package com.example.attendance.security;
 import com.example.attendance.controller.EmailTestController;
 import com.example.attendance.dto.AttendanceRequest;
 import com.example.attendance.dto.LoginRequest;
+import com.example.attendance.dto.StudentUpdateRequest;
 import com.example.attendance.dto.TeacherCreateRequest;
 import com.example.attendance.entity.Attendance;
 import com.example.attendance.entity.AttendanceStatus;
@@ -13,6 +14,7 @@ import com.example.attendance.exception.DuplicateResourceException;
 import com.example.attendance.exception.ResourceNotFoundException;
 import com.example.attendance.repository.AttendanceRepository;
 import com.example.attendance.repository.StudentRepository;
+import com.example.attendance.repository.TeacherAssignmentRepository;
 import com.example.attendance.repository.UserRepository;
 import com.example.attendance.service.AttendanceService;
 import com.example.attendance.service.AuthService;
@@ -63,7 +65,8 @@ class SecurityAndServiceErrorHandlingTest {
 
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(
                 jwtService,
-                new SecurityErrorResponseWriter(new ObjectMapper())
+                new SecurityErrorResponseWriter(new ObjectMapper()),
+                mock(UserRepository.class)
         );
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/students");
@@ -76,8 +79,87 @@ class SecurityAndServiceErrorHandlingTest {
         assertTrue(response.getContentType().startsWith("application/json"));
         String body = response.getContentAsString();
         assertTrue(body.contains("\"status\":401"));
-        assertTrue(body.contains("Invalid or expired JWT token"));
+        assertTrue(body.contains("\"code\":\"SESSION_EXPIRED\""));
+        assertTrue(body.contains("Your session has expired. Please log in again."));
         assertFalse(body.contains(fakeToken));
+    }
+
+    @Test
+    void jwtFilterRejectsDeletedDisabledRoleChangedAndDbFailureFailClosed() throws Exception {
+        JwtService jwtService = mock(JwtService.class);
+        UserRepository userRepo = mock(UserRepository.class);
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(
+                jwtService,
+                new SecurityErrorResponseWriter(new ObjectMapper()),
+                userRepo
+        );
+
+        when(jwtService.isTokenValid("tok")).thenReturn(true);
+        when(jwtService.extractEmail("tok")).thenReturn("user@example.com");
+        when(jwtService.extractRole("tok")).thenReturn("ADMIN");
+
+        // 1. Deleted user -> 401 SESSION_EXPIRED
+        when(userRepo.findByEmailIgnoreCase("user@example.com")).thenReturn(Optional.empty());
+        MockHttpServletResponse deletedRes = runJwtFilter(filter, "tok");
+        assertEquals(401, deletedRes.getStatus());
+        assertTrue(deletedRes.getContentAsString().contains("\"code\":\"SESSION_EXPIRED\""));
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+
+        // 2. Disabled user -> 401 SESSION_EXPIRED
+        User disabled = new User();
+        disabled.setEmail("user@example.com");
+        disabled.setRole(Role.ADMIN);
+        disabled.setEnabled(false);
+        when(userRepo.findByEmailIgnoreCase("user@example.com")).thenReturn(Optional.of(disabled));
+        MockHttpServletResponse disabledRes = runJwtFilter(filter, "tok");
+        assertEquals(401, disabledRes.getStatus());
+        assertTrue(disabledRes.getContentAsString().contains("\"code\":\"SESSION_EXPIRED\""));
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+
+        // 3. Role changed (token says ADMIN, DB says TEACHER) -> 401 SESSION_EXPIRED
+        User demoted = new User();
+        demoted.setEmail("user@example.com");
+        demoted.setRole(Role.TEACHER);
+        demoted.setEnabled(true);
+        when(userRepo.findByEmailIgnoreCase("user@example.com")).thenReturn(Optional.of(demoted));
+        MockHttpServletResponse roleRes = runJwtFilter(filter, "tok");
+        assertEquals(401, roleRes.getStatus());
+        assertTrue(roleRes.getContentAsString().contains("\"code\":\"SESSION_EXPIRED\""));
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+
+        // 4. Database error -> 503 AUTH_SERVICE_UNAVAILABLE (fail closed, no DB internals leaked)
+        when(userRepo.findByEmailIgnoreCase("user@example.com"))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("internal-db-host-secret"));
+        MockHttpServletResponse dbErrRes = runJwtFilter(filter, "tok");
+        assertEquals(503, dbErrRes.getStatus());
+        assertTrue(dbErrRes.getContentAsString().contains("\"code\":\"AUTH_SERVICE_UNAVAILABLE\""));
+        assertFalse(dbErrRes.getContentAsString().contains("internal-db-host-secret"));
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+
+        // 5. Valid active user with matching role -> proceeds with DB authority
+        User active = new User();
+        active.setEmail("user@example.com");
+        active.setRole(Role.ADMIN);
+        active.setEnabled(true);
+        doReturn(Optional.of(active)).when(userRepo).findByEmailIgnoreCase("user@example.com");
+        MockFilterChain chain = new MockFilterChain();
+        MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/api/teachers");
+        okReq.addHeader("Authorization", "Bearer tok");
+        MockHttpServletResponse okRes = new MockHttpServletResponse();
+        filter.doFilter(okReq, okRes, chain);
+        assertEquals(200, okRes.getStatus());
+        assertNotNull(chain.getRequest());
+        assertNotNull(SecurityContextHolder.getContext().getAuthentication());
+        assertTrue(SecurityContextHolder.getContext().getAuthentication().getAuthorities()
+                .contains(new SimpleGrantedAuthority("ROLE_ADMIN")));
+    }
+
+    private MockHttpServletResponse runJwtFilter(JwtAuthenticationFilter filter, String token) throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/teachers");
+        req.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilter(req, res, new MockFilterChain());
+        return res;
     }
 
     @Test
@@ -96,10 +178,13 @@ class SecurityAndServiceErrorHandlingTest {
 
         User inactive = new User();
         inactive.setEmail("inactive@example.com");
+        inactive.setPassword("hashed-inactive");
         inactive.setEnabled(false);
         when(userRepo.findByEmail("inactive@example.com")).thenReturn(Optional.of(inactive));
+        when(encoder.matches("pw", "hashed-inactive")).thenReturn(true);
+        // Anti-enumeration: disabled accounts return the same BadCredentialsException as wrong passwords.
         assertThrows(
-                DisabledException.class,
+                BadCredentialsException.class,
                 () -> authService.login(new LoginRequest("inactive@example.com", "pw"))
         );
 
@@ -114,6 +199,10 @@ class SecurityAndServiceErrorHandlingTest {
                 BadCredentialsException.class,
                 () -> authService.login(new LoginRequest("active@example.com", "wrong"))
         );
+
+        when(encoder.matches("correct", "hashed")).thenReturn(true);
+        when(jwtService.generateToken("active@example.com", "STUDENT")).thenReturn("jwt-ok");
+        assertEquals("jwt-ok", authService.login(new LoginRequest("active@example.com", "correct")));
     }
 
     @Test
@@ -189,15 +278,15 @@ class SecurityAndServiceErrorHandlingTest {
         taken.setEmail("taken@example.com");
         when(studentRepo.findById(1L)).thenReturn(Optional.of(existing));
         when(studentRepo.findByEmailIgnoreCase("taken@example.com")).thenReturn(Optional.of(taken));
-        Student updateReq = new Student();
-        updateReq.setEmail("taken@example.com");
+        StudentUpdateRequest updateReq = new StudentUpdateRequest(
+                "Updated Name", "taken@example.com", "CS", "2", "A", true);
         assertThrows(DuplicateResourceException.class, () -> studentService.updateStudent(1L, updateReq));
 
         when(studentRepo.findById(77L)).thenReturn(Optional.empty());
         assertThrows(ResourceNotFoundException.class, () -> studentService.getStudentById(77L));
 
         TeacherService teacherService = new TeacherService(
-                userRepo, encoder, otpService, emailService, "http://localhost:5173");
+                userRepo, mock(TeacherAssignmentRepository.class), encoder, otpService, emailService, "http://localhost:5173");
         when(otpService.isEmailVerified("t@example.com")).thenReturn(true);
         when(userRepo.existsByEmail("t@example.com")).thenReturn(true);
         assertThrows(

@@ -41,8 +41,11 @@ class GlobalExceptionHandlerTest {
                         .content("{\"rollNumber\":\"\",\"fullName\":\"\",\"email\":\"not-an-email\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
                 .andExpect(jsonPath("$.error").value("Bad Request"))
                 .andExpect(jsonPath("$.path").value("/test/validate"))
+                .andExpect(jsonPath("$.fieldErrors").isArray())
+                .andExpect(jsonPath("$.fieldErrors.length()").value(3))
                 .andExpect(jsonPath("$.validationErrors.rollNumber").exists())
                 .andExpect(jsonPath("$.validationErrors.fullName").exists())
                 .andExpect(jsonPath("$.validationErrors.email").exists());
@@ -82,6 +85,7 @@ class GlobalExceptionHandlerTest {
         mockMvc.perform(get("/test/duplicate-attendance"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.code").value("ATTENDANCE_ALREADY_EXISTS"))
                 .andExpect(jsonPath("$.message").value(containsString("Attendance already exists")));
     }
 
@@ -106,6 +110,25 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void checkConstraintViolationsReturn500WithoutMisleading409OrSqlLeak() throws Exception {
+        mockMvc.perform(get("/test/db-role-check"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.code").value("DATABASE_CONSTRAINT_ERROR"))
+                .andExpect(jsonPath("$.error").value("Internal Server Error"))
+                .andExpect(jsonPath("$.message").value("User role configuration error. Please contact your administrator."))
+                .andExpect(content().string(not(containsString("users_role_check"))))
+                .andExpect(content().string(not(containsString("ERROR:"))));
+
+        mockMvc.perform(get("/test/db-other-check"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.message").value("A database constraint error occurred. Please contact your administrator."))
+                .andExpect(content().string(not(containsString("some_internal_check"))))
+                .andExpect(content().string(not(containsString("ERROR:"))));
+    }
+
+    @Test
     void badCredentialsReturns401() throws Exception {
         mockMvc.perform(get("/test/unauthorized"))
                 .andExpect(status().isUnauthorized())
@@ -123,7 +146,8 @@ class GlobalExceptionHandlerTest {
         mockMvc.perform(get("/test/forbidden"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403))
-                .andExpect(jsonPath("$.message").value("You do not have permission to perform this action"));
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.message").value("You don't have permission to perform this action."));
     }
 
     @Test
@@ -147,7 +171,8 @@ class GlobalExceptionHandlerTest {
         mockMvc.perform(get("/test/unexpected"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.status").value(500))
-                .andExpect(jsonPath("$.message").value("An unexpected server error occurred. Please try again later."))
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.message").value("Something went wrong. Please try again later."))
                 .andExpect(content().string(not(containsString("super-secret-password"))));
     }
 
@@ -200,6 +225,18 @@ class GlobalExceptionHandlerTest {
         String dbEmailConstraint() {
             throw new DataIntegrityViolationException(
                     "ERROR: duplicate key violates unique constraint \"uk_users_email\"");
+        }
+
+        @GetMapping("/db-role-check")
+        String dbRoleCheck() {
+            throw new DataIntegrityViolationException(
+                    "ERROR: new row for relation \"users\" violates check constraint \"users_role_check\"");
+        }
+
+        @GetMapping("/db-other-check")
+        String dbOtherCheck() {
+            throw new DataIntegrityViolationException(
+                    "ERROR: new row for relation \"other\" violates check constraint \"some_internal_check\"");
         }
 
         @GetMapping("/unauthorized")

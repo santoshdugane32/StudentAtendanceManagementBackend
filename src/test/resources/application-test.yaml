@@ -1,0 +1,65 @@
+# Isolated in-memory test profile.
+# NEVER connects to attendance_db, NEVER sends real emails, NEVER runs startup/scheduled jobs.
+
+spring:
+  config:
+    import: ""
+
+  datasource:
+    url: jdbc:h2:mem:attendease_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;NON_KEYWORDS=YEAR
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+    open-in-view: false
+
+  mail:
+    host: localhost
+    port: 2525
+    username: test@example.local
+    password: test-only-not-used
+    properties:
+      mail:
+        debug: false
+        smtp:
+          auth: false
+          starttls:
+            enable: false
+            required: false
+
+jwt:
+  # Synthetic 32-byte Base64 test key ONLY (not used outside tests).
+  secret: dGVzdC1vbmx5LWp3dC1zZWNyZXQta2V5LTMyLWJ5dGVzISE=
+  expiration: 3600000
+
+face:
+  recognition:
+    url: http://127.0.0.1:19999
+    api-key: test-only-service-key
+
+app:
+  frontend-url: http://localhost:5173
+  cors:
+    allowed-origins: http://localhost:5173
+  absence:
+    startup:
+      enabled: false
+    scheduler:
+      enabled: false
+  auth:
+    rate-limit:
+      max-failures-per-ip-email: 5
+      max-failures-per-ip: 20
+      max-failures-per-email: 20
+      window-minutes: 15
+      cooldown-minutes: 15
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
