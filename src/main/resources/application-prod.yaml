@@ -1,0 +1,41 @@
+# Production profile overrides for AttendEase Spring Boot Backend.
+# Activate with: SPRING_PROFILES_ACTIVE=prod
+#
+# Required environment variables in production (startup fails if unset or blank):
+#   DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET,
+#   MAIL_USERNAME, MAIL_APP_PASSWORD,
+#   FRONTEND_URL, CORS_ALLOWED_ORIGINS, FACE_SERVICE_API_KEY
+#
+# Optional environment variables in production:
+#   FACE_RECOGNITION_URL (defaults to http://127.0.0.1:8000 for co-located service)
+#   APP_ABSENCE_STARTUP_ENABLED (defaults to false; enable on ONE instance only)
+#   APP_ABSENCE_SCHEDULER_ENABLED (defaults to false; enable on ONE instance only)
+#
+# Automatic-absence guard state is currently in-memory per JVM. Keep both
+# absence flags false on secondary replicas when running multiple instances.
+
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+face:
+  recognition:
+    api-key: ${FACE_SERVICE_API_KEY}
+
+app:
+  frontend-url: ${FRONTEND_URL}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS}
+  absence:
+    startup:
+      enabled: ${APP_ABSENCE_STARTUP_ENABLED:false}
+    scheduler:
+      enabled: ${APP_ABSENCE_SCHEDULER_ENABLED:false}

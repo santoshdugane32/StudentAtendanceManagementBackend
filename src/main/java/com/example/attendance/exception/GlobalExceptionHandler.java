@@ -14,7 +14,9 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -24,11 +26,14 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -60,11 +65,12 @@ public class GlobalExceptionHandler {
         );
 
         String summary = validationErrors.isEmpty()
-                ? "Validation failed"
+                ? "Please check the highlighted fields and try again."
                 : "Validation failed for: " + String.join(", ", validationErrors.keySet());
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
                 summary,
                 request,
                 validationErrors
@@ -95,7 +101,49 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
-                "Validation failed",
+                "VALIDATION_ERROR",
+                "Please check the highlighted fields and try again.",
+                request,
+                validationErrors
+        );
+    }
+
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ApiErrorResponse> handleHandlerMethodValidation(
+            HandlerMethodValidationException ex,
+            HttpServletRequest request) {
+
+        Map<String, String> validationErrors = new LinkedHashMap<>();
+
+        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
+            String paramName = result.getMethodParameter() != null
+                    && result.getMethodParameter().getParameterName() != null
+                    ? result.getMethodParameter().getParameterName()
+                    : "request";
+            Integer index = result.getContainerIndex();
+
+            for (MessageSourceResolvable error : result.getResolvableErrors()) {
+                String message = safeMessage(error.getDefaultMessage(), "Invalid value");
+                String field;
+                if (error instanceof FieldError fieldError) {
+                    field = index != null
+                            ? paramName + "[" + index + "]." + fieldError.getField()
+                            : fieldError.getField();
+                } else {
+                    field = index != null ? paramName + "[" + index + "]" : paramName;
+                }
+                validationErrors.putIfAbsent(field, message);
+            }
+        }
+
+        String summary = validationErrors.isEmpty()
+                ? "Please check the highlighted fields and try again."
+                : "Validation failed for: " + String.join(", ", validationErrors.keySet());
+
+        return buildResponse(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                summary,
                 request,
                 validationErrors
         );
@@ -110,6 +158,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
+                "INVALID_JSON",
                 "Invalid request body, date, time, or enum value",
                 request,
                 null
@@ -125,6 +174,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
+                "INVALID_PARAMETER",
                 "Invalid value for parameter '" + paramName + "'",
                 request,
                 null
@@ -138,6 +188,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
+                "MISSING_PARAMETER",
                 "Missing required parameter: " + ex.getParameterName(),
                 request,
                 null
@@ -151,6 +202,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
+                "MISSING_FILE",
                 "Missing required file or form part: " + ex.getRequestPartName(),
                 request,
                 null
@@ -164,6 +216,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.CONTENT_TOO_LARGE,
+                "FILE_TOO_LARGE",
                 "Uploaded file exceeds the maximum allowed size",
                 request,
                 null
@@ -177,6 +230,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.METHOD_NOT_ALLOWED,
+                "METHOD_NOT_ALLOWED",
                 "HTTP method not supported for this endpoint",
                 request,
                 null
@@ -190,6 +244,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA_TYPE",
                 "Unsupported content type",
                 request,
                 null
@@ -203,6 +258,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
                 "Resource not found",
                 request,
                 null
@@ -216,6 +272,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.NOT_FOUND,
+                "RESOURCE_NOT_FOUND",
                 safeMessage(ex.getMessage(), "Requested resource was not found"),
                 request,
                 null
@@ -227,9 +284,13 @@ public class GlobalExceptionHandler {
             DuplicateResourceException ex,
             HttpServletRequest request) {
 
+        String message = safeMessage(ex.getMessage(), "A conflicting record already exists");
+        String code = deriveDuplicateCode(message);
+
         return buildResponse(
                 HttpStatus.CONFLICT,
-                safeMessage(ex.getMessage(), "A conflicting record already exists"),
+                code,
+                message,
                 request,
                 null
         );
@@ -240,12 +301,32 @@ public class GlobalExceptionHandler {
             DataIntegrityViolationException ex,
             HttpServletRequest request) {
 
+        String details = rootCauseDetails(ex);
+
+        if (isCheckConstraintViolation(details)) {
+            log.error("Database check constraint violation at {}", request.getRequestURI());
+
+            String message = details.contains("users_role_check")
+                    ? "User role configuration error. Please contact your administrator."
+                    : "A database constraint error occurred. Please contact your administrator.";
+
+            return buildResponse(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "DATABASE_CONSTRAINT_ERROR",
+                    message,
+                    request,
+                    null
+            );
+        }
+
         log.warn("Data integrity violation at {}", request.getRequestURI());
 
-        String message = resolveConflictMessage(ex);
+        String message = resolveConflictMessage(details);
+        String code = deriveDuplicateCode(message);
 
         return buildResponse(
                 HttpStatus.CONFLICT,
+                code,
                 message,
                 request,
                 null
@@ -257,9 +338,27 @@ public class GlobalExceptionHandler {
             IllegalArgumentException ex,
             HttpServletRequest request) {
 
+        String message = safeMessage(ex.getMessage(), "Invalid request");
+        String code = deriveBadRequestCode(message);
+
         return buildResponse(
                 HttpStatus.BAD_REQUEST,
-                safeMessage(ex.getMessage(), "Invalid request"),
+                code,
+                message,
+                request,
+                null
+        );
+    }
+
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<ApiErrorResponse> handleTooManyRequests(
+            TooManyRequestsException ex,
+            HttpServletRequest request) {
+
+        return buildResponse(
+                HttpStatus.TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                safeMessage(ex.getMessage(), "Too many requests. Please try again later."),
                 request,
                 null
         );
@@ -272,6 +371,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
                 "Invalid email or password",
                 request,
                 null
@@ -285,6 +385,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.FORBIDDEN,
+                "ACCOUNT_NOT_ACTIVATED",
                 safeMessage(
                         ex.getMessage(),
                         "Your account is not activated. Please activate it first."
@@ -301,7 +402,8 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.UNAUTHORIZED,
-                "Authentication failed",
+                "SESSION_EXPIRED",
+                "Your session has expired. Please log in again.",
                 request,
                 null
         );
@@ -314,7 +416,8 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.FORBIDDEN,
-                "You do not have permission to perform this action",
+                "FORBIDDEN",
+                "You don't have permission to perform this action.",
                 request,
                 null
         );
@@ -333,7 +436,8 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "Email service is currently unavailable. Please try again later.",
+                "EMAIL_SERVICE_UNAVAILABLE",
+                "Email service is temporarily unavailable. Please try again later.",
                 request,
                 null
         );
@@ -346,13 +450,15 @@ public class GlobalExceptionHandler {
 
         HttpStatus status = ex.getStatus();
         log.error(
-                "External service error ({}) at {}",
+                "External service error ({}, {}) at {}",
                 status.value(),
+                ex.getCode(),
                 request.getRequestURI()
         );
 
         return buildResponse(
                 status,
+                ex.getCode(),
                 safeMessage(
                         ex.getMessage(),
                         "An external service failed to process the request"
@@ -367,15 +473,28 @@ public class GlobalExceptionHandler {
             ResourceAccessException ex,
             HttpServletRequest request) {
 
+        boolean timedOut = isTimeoutCause(ex);
         log.error(
-                "External service unreachable at {}: {}",
+                "External service {} at {}: {}",
+                timedOut ? "timed out" : "unreachable",
                 request.getRequestURI(),
                 ex.getClass().getSimpleName()
         );
 
+        if (timedOut) {
+            return buildResponse(
+                    HttpStatus.GATEWAY_TIMEOUT,
+                    "SERVICE_TIMEOUT",
+                    "The external service timed out. Please try again.",
+                    request,
+                    null
+            );
+        }
+
         return buildResponse(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "External service is currently unavailable. Please try again later.",
+                "SERVICE_UNAVAILABLE",
+                "External service is temporarily unavailable. Please try again later.",
                 request,
                 null
         );
@@ -394,6 +513,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_GATEWAY,
+                "BAD_GATEWAY",
                 "External service returned an error. Please try again later.",
                 request,
                 null
@@ -413,6 +533,7 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.BAD_GATEWAY,
+                "BAD_GATEWAY",
                 "Unable to communicate with external service. Please try again later.",
                 request,
                 null
@@ -432,7 +553,8 @@ public class GlobalExceptionHandler {
 
         return buildResponse(
                 HttpStatus.INTERNAL_SERVER_ERROR,
-                "An unexpected server error occurred. Please try again later.",
+                "INTERNAL_ERROR",
+                "Something went wrong. Please try again later.",
                 request,
                 null
         );
@@ -440,6 +562,7 @@ public class GlobalExceptionHandler {
 
     private ResponseEntity<ApiErrorResponse> buildResponse(
             HttpStatus status,
+            String code,
             String message,
             HttpServletRequest request,
             Map<String, String> validationErrors) {
@@ -448,6 +571,7 @@ public class GlobalExceptionHandler {
 
         ApiErrorResponse body = new ApiErrorResponse(
                 status.value(),
+                code,
                 status.getReasonPhrase(),
                 message,
                 path,
@@ -457,12 +581,35 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(status).body(body);
     }
 
-    private String resolveConflictMessage(DataIntegrityViolationException ex) {
+    private String rootCauseDetails(DataIntegrityViolationException ex) {
         Throwable root = ex.getMostSpecificCause();
-        String details = root == null || root.getMessage() == null
+        return root == null || root.getMessage() == null
                 ? ""
                 : root.getMessage().toLowerCase(Locale.ROOT);
+    }
 
+    private boolean isCheckConstraintViolation(String details) {
+        return details.contains("violates check constraint")
+                || details.contains("users_role_check");
+    }
+
+    private boolean isTimeoutCause(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof SocketTimeoutException
+                    || current instanceof HttpTimeoutException) {
+                return true;
+            }
+            String msg = current.getMessage();
+            if (msg != null && msg.toLowerCase(Locale.ROOT).contains("timed out")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private String resolveConflictMessage(String details) {
         if (details.contains("uk_attendance_student_date")) {
             return "Attendance already exists for this student on this date";
         }
@@ -476,6 +623,50 @@ public class GlobalExceptionHandler {
         }
 
         return "A conflicting record already exists";
+    }
+
+    private String deriveDuplicateCode(String message) {
+        String lower = message.toLowerCase(Locale.ROOT);
+        if (lower.contains("this face is already registered")
+                || lower.contains("face is already registered")) {
+            return "DUPLICATE_FACE";
+        }
+        if (lower.contains("attendance already exists")) {
+            return "ATTENDANCE_ALREADY_EXISTS";
+        }
+        if (lower.contains("roll number")) {
+            return "DUPLICATE_ROLL_NUMBER";
+        }
+        if (lower.contains("email")) {
+            return "DUPLICATE_EMAIL";
+        }
+        return "CONFLICT";
+    }
+
+    private String deriveBadRequestCode(String message) {
+        String lower = message.toLowerCase(Locale.ROOT);
+        if (lower.contains("no face detected")) {
+            return "NO_FACE_DETECTED";
+        }
+        if (lower.contains("multiple faces detected")) {
+            return "MULTIPLE_FACES_DETECTED";
+        }
+        if (lower.contains("face not recognized") || lower.contains("could not be recognized")) {
+            return "FACE_NOT_RECOGNIZED";
+        }
+        if (lower.contains("otp")) {
+            return "INVALID_OTP";
+        }
+        if (lower.contains("activation link")) {
+            return "INVALID_ACTIVATION_TOKEN";
+        }
+        if (lower.contains("image") || lower.contains("unsupported image")) {
+            return "INVALID_IMAGE";
+        }
+        if (lower.contains("exceeds the maximum allowed size") || lower.contains("too large")) {
+            return "FILE_TOO_LARGE";
+        }
+        return "INVALID_REQUEST";
     }
 
     private String safeMessage(String message, String fallback) {

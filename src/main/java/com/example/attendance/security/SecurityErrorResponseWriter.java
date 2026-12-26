@@ -25,6 +25,20 @@ public class SecurityErrorResponseWriter {
             HttpServletResponse response,
             HttpStatus status,
             String message) throws IOException {
+        String code = status == HttpStatus.UNAUTHORIZED
+                ? "SESSION_EXPIRED"
+                : status == HttpStatus.FORBIDDEN
+                        ? "FORBIDDEN"
+                        : "SECURITY_ERROR";
+        write(request, response, status, code, message);
+    }
+
+    public void write(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            HttpStatus status,
+            String code,
+            String message) throws IOException {
 
         if (response.isCommitted()) {
             return;
@@ -32,6 +46,7 @@ public class SecurityErrorResponseWriter {
 
         ApiErrorResponse body = new ApiErrorResponse(
                 status.value(),
+                code,
                 status.getReasonPhrase(),
                 message,
                 request.getRequestURI()

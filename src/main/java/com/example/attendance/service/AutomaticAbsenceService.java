@@ -36,15 +36,24 @@ public class AutomaticAbsenceService {
 
     @Transactional
     public int markAbsentStudentsForDate(LocalDate date) {
+        return markAbsentStudentsForDate(
+                date,
+                LocalDate.now(TIME_ZONE),
+                LocalTime.now(TIME_ZONE)
+        );
+    }
+
+    @Transactional
+    public int markAbsentStudentsForDate(
+            LocalDate date,
+            LocalDate today,
+            LocalTime currentTime) {
 
         if (date == null) {
             throw new IllegalArgumentException(
                     "Attendance date cannot be null"
             );
         }
-
-        LocalDate today = LocalDate.now(TIME_ZONE);
-        LocalTime currentTime = LocalTime.now(TIME_ZONE);
 
         // Do not mark future dates.
         if (date.isAfter(today)) {
@@ -126,6 +135,15 @@ public class AutomaticAbsenceService {
 
             absentCount++;
 
+            // Respect the global notifications toggle while still recording absences.
+            if (!settings.isNotificationsEnabled()) {
+                log.debug(
+                        "Absence notifications disabled; skipping email for student ID: {}",
+                        student.getId()
+                );
+                continue;
+            }
+
             // Send an email to this newly marked absent student.
             String email = student.getEmail();
 
@@ -166,10 +184,10 @@ public class AutomaticAbsenceService {
                 emailFailures++;
 
                 log.error(
-                        "Failed to send absence email to student ID: {}. " +
+                        "Failed to send absence email to student ID: {} (error={}). " +
                                 "Attendance remains marked ABSENT.",
                         student.getId(),
-                        e
+                        e.getClass().getSimpleName()
                 );
             }
         }

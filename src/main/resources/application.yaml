@@ -10,6 +10,11 @@ spring:
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
 
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+
   jpa:
     hibernate:
       ddl-auto: update
@@ -51,3 +56,18 @@ jwt:
 face:
   recognition:
     url: ${FACE_RECOGNITION_URL:http://127.0.0.1:8000}
+    api-key: ${FACE_SERVICE_API_KEY:}
+    connect-timeout-ms: ${FACE_SERVICE_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${FACE_SERVICE_READ_TIMEOUT_MS:30000}
+
+app:
+  frontend-url: ${FRONTEND_URL:http://localhost:5173}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  auth:
+    rate-limit:
+      max-failures-per-ip-email: ${AUTH_RATE_LIMIT_MAX_IP_EMAIL:5}
+      max-failures-per-ip: ${AUTH_RATE_LIMIT_MAX_IP:20}
+      max-failures-per-email: ${AUTH_RATE_LIMIT_MAX_EMAIL:20}
+      window-minutes: ${AUTH_RATE_LIMIT_WINDOW_MINUTES:15}
+      cooldown-minutes: ${AUTH_RATE_LIMIT_COOLDOWN_MINUTES:15}

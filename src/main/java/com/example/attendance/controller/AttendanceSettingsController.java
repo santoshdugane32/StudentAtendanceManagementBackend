@@ -4,10 +4,15 @@ package com.example.attendance.controller;
 import com.example.attendance.entity.AttendanceSettings;
 import com.example.attendance.service.AttendanceSettingsService;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalTime;
@@ -21,6 +26,7 @@ public class AttendanceSettingsController {
     private final AttendanceSettingsService settingsService;
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AttendanceSettings> getSettings() {
         return ResponseEntity.ok(
                 settingsService.getSettings()
@@ -28,8 +34,9 @@ public class AttendanceSettingsController {
     }
 
     @PutMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AttendanceSettings> updateSettings(
-            @RequestBody SettingsRequest request) {
+            @Valid @RequestBody SettingsRequest request) {
 
         if (request == null) {
             throw new IllegalArgumentException(
@@ -48,8 +55,11 @@ public class AttendanceSettingsController {
     }
 
     public record SettingsRequest(
+            @NotNull(message = "Closing time is required")
             @DateTimeFormat(iso = DateTimeFormat.ISO.TIME)
             LocalTime closingTime,
+            @NotBlank(message = "Select at least one working day")
+            @Size(max = 100, message = "Working days must not exceed 100 characters")
             String workingDays,
             boolean notificationsEnabled
     ) {

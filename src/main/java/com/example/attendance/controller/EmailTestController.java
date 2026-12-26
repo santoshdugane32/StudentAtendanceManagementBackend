@@ -31,7 +31,7 @@ public class EmailTestController {
         );
     }
 
-    @GetMapping("/test-absence-notification")
+    @PostMapping("/test-absence-notification")
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<String> testAbsenceNotification(
             @RequestParam String to) {

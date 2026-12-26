@@ -1,10 +1,14 @@
 package com.example.attendance.security;
 
+import com.example.attendance.entity.User;
+import com.example.attendance.repository.UserRepository;
 import com.example.attendance.service.JwtService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -14,18 +18,26 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
+@Slf4j
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    private static final String SESSION_EXPIRED_MESSAGE =
+            "Your session has expired. Please log in again.";
+
     private final JwtService jwtService;
     private final SecurityErrorResponseWriter errorResponseWriter;
+    private final UserRepository userRepository;
 
     public JwtAuthenticationFilter(
             JwtService jwtService,
-            SecurityErrorResponseWriter errorResponseWriter) {
+            SecurityErrorResponseWriter errorResponseWriter,
+            UserRepository userRepository) {
         this.jwtService = jwtService;
         this.errorResponseWriter = errorResponseWriter;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -47,42 +59,57 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         try {
             if (!jwtService.isTokenValid(token)) {
-                SecurityContextHolder.clearContext();
-                errorResponseWriter.write(
-                        request,
-                        response,
-                        HttpStatus.UNAUTHORIZED,
-                        "Invalid or expired JWT token"
-                );
+                rejectUnauthorized(request, response);
                 return;
             }
 
             String email = jwtService.extractEmail(token);
-            String role = jwtService.extractRole(token);
+            String tokenRole = jwtService.extractRole(token);
 
-            if (email == null || role == null) {
-                SecurityContextHolder.clearContext();
-                errorResponseWriter.write(
-                        request,
-                        response,
-                        HttpStatus.UNAUTHORIZED,
-                        "JWT token is missing required claims"
-                );
+            if (email == null || email.isBlank() || tokenRole == null || tokenRole.isBlank()) {
+                rejectUnauthorized(request, response);
+                return;
+            }
+
+            // Fail closed on deleted, disabled, or role-changed accounts.
+            // Uses the uniquely indexed users.email lookup.
+            Optional<User> optionalUser = userRepository.findByEmailIgnoreCase(email.trim());
+            if (optionalUser.isEmpty()) {
+                rejectUnauthorized(request, response);
+                return;
+            }
+
+            User user = optionalUser.get();
+            if (!user.isEnabled() || user.getRole() == null
+                    || !tokenRole.equals(user.getRole().name())) {
+                rejectUnauthorized(request, response);
                 return;
             }
 
             UsernamePasswordAuthenticationToken authentication =
                     new UsernamePasswordAuthenticationToken(
-                            email,
+                            user.getEmail(),
                             null,
                             List.of(
-                                    new SimpleGrantedAuthority("ROLE_" + role)
+                                    new SimpleGrantedAuthority("ROLE_" + user.getRole().name())
                             )
                     );
 
             SecurityContextHolder.getContext()
                     .setAuthentication(authentication);
 
+        } catch (DataAccessException exception) {
+            // Fail closed when the database cannot verify account status.
+            log.error("Unable to verify authenticated user status: {}", exception.getClass().getSimpleName());
+            SecurityContextHolder.clearContext();
+            errorResponseWriter.write(
+                    request,
+                    response,
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTH_SERVICE_UNAVAILABLE",
+                    "Authentication service is temporarily unavailable. Please try again later."
+            );
+            return;
         } catch (Exception exception) {
             SecurityContextHolder.clearContext();
             errorResponseWriter.write(
@@ -95,5 +122,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void rejectUnauthorized(
+            HttpServletRequest request,
+            HttpServletResponse response) throws IOException {
+        SecurityContextHolder.clearContext();
+        errorResponseWriter.write(
+                request,
+                response,
+                HttpStatus.UNAUTHORIZED,
+                "SESSION_EXPIRED",
+                SESSION_EXPIRED_MESSAGE
+        );
     }
 }

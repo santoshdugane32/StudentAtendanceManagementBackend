@@ -6,6 +6,7 @@ import com.example.attendance.service.AttendanceSettingsService;
 import com.example.attendance.service.AutomaticAbsenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -14,6 +15,11 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 
 @Component
+@ConditionalOnProperty(
+        name = "app.absence.scheduler.enabled",
+        havingValue = "true",
+        matchIfMissing = true
+)
 @RequiredArgsConstructor
 @Slf4j
 public class AutomaticAbsenceScheduler {
@@ -25,11 +31,15 @@ public class AutomaticAbsenceScheduler {
     private final AttendanceSettingsService settingsService;
     private final AbsenceProcessingGuard processingGuard;
 
-    @Scheduled(cron = "0 * * * * MON-SAT", zone = "Asia/Kolkata")
+    @Scheduled(cron = "0 * * * * *", zone = "Asia/Kolkata")
     public void markAbsentStudents() {
+        markAbsentStudents(
+                LocalDate.now(TIME_ZONE),
+                LocalTime.now(TIME_ZONE)
+        );
+    }
 
-        LocalDate today = LocalDate.now(TIME_ZONE);
-        LocalTime currentTime = LocalTime.now(TIME_ZONE);
+    public void markAbsentStudents(LocalDate today, LocalTime currentTime) {
 
         AttendanceSettings settings = settingsService.getSettings();
 

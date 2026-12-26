@@ -46,4 +46,5 @@ build/
 *.p12
 *.pfx
 *.sql
+!src/main/resources/db/*.sql
 *.dump

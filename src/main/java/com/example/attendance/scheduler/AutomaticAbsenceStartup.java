@@ -6,6 +6,7 @@ import com.example.attendance.service.AttendanceSettingsService;
 import com.example.attendance.service.AutomaticAbsenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -15,6 +16,11 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 
 @Component
+@ConditionalOnProperty(
+        name = "app.absence.startup.enabled",
+        havingValue = "true",
+        matchIfMissing = true
+)
 @RequiredArgsConstructor
 @Slf4j
 public class AutomaticAbsenceStartup {
