@@ -21,7 +21,7 @@
 ### Proposed staging / AWS topology (requires infrastructure decision)
 This topology is **proposed**, not provisioned in repository code:
 - **Public ingress (`:443` HTTPS only):** Reverse proxy (e.g., Nginx) or managed HTTPS load balancer serving the built frontend bundle and proxying `/api/*` and `/health` to the backend.
-- **Private host / subnet:** Co-located Spring Boot (`127.0.0.1:8081`) and FastAPI (`127.0.0.1:8000`) processes. **Do not expose port `8081` or `8000` to the public internet.** All browser requests go through Spring Boot; browsers never call FastAPI directly.
+- **Private host / subnet:** Co-located Spring Boot (`127.0.0.1:8081`) and FastAPI (`127.0.0.1:8000`) processes. **Do not expose port `8081` or `8000` to the public internet.** Because neither `application.yaml`/`application-prod.yaml` nor `main.py` restricts binding to loopback by itself, startup commands **must** explicitly bind to `127.0.0.1` (`SERVER_ADDRESS=127.0.0.1` or `--server.address=127.0.0.1` for Spring Boot; `uvicorn main:app --host 127.0.0.1 --port 8000` for FastAPI, sizing RAM per worker since `buffalo_l` loads per process). All browser requests go through Spring Boot; browsers never call FastAPI directly.
 - **Private database tier:** Managed PostgreSQL 16 (e.g., RDS) or private PostgreSQL 16 instance with `pgvector` enabled, reachable only from the application host/security group on port `5432`.
 
 ---
@@ -32,8 +32,8 @@ This topology is **proposed**, not provisioned in repository code:
 
 ### Separation of roles
 - **Administrator / migration-owner role (`<MIGRATION_OWNER_ROLE>`):** Runs DDL, enables `CREATE EXTENSION vector`, owns tables and sequences, and executes backup/restore operations. Never used as a runtime application credential.
-- **Backend runtime role (`<BACKEND_APP_ROLE>`):** No `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `INHERIT`, `REPLICATION`, or DDL rights; no access to `student_faces`.
-- **Face-service runtime role (`<FACE_SVC_ROLE>`):** No privileged flags or DDL rights; **`SELECT (id)` only** on `public.students` (zero PII access); `SELECT, INSERT` on `public.student_faces`; no access to `users`, `attendance`, `attendance_settings`, or `teacher_assignments`.
+- **Backend runtime role (`<BACKEND_APP_ROLE>`):** `LOGIN` (`rolcanlogin=t`), with `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolinherit`, and `rolreplication` all `false`, no DDL rights, and no access to `student_faces`.
+- **Face-service runtime role (`<FACE_SVC_ROLE>`):** `LOGIN` (`rolcanlogin=t`), with `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolinherit`, and `rolreplication` all `false`, no DDL rights, **`SELECT (id)` only** on `public.students` (zero PII access), `SELECT, INSERT` on `public.student_faces`, and no access to `users`, `attendance`, `attendance_settings`, or `teacher_assignments`.
 
 ### Required SQL execution order (manual; no Flyway/Liquibase)
 Production runs with `spring.jpa.hibernate.ddl-auto=validate`, so the schema **must** exist before starting Spring Boot or FastAPI.
@@ -65,7 +65,20 @@ psql "host=<STAGING_DB_HOST> port=5432 dbname=<STAGING_DB_NAME> user=<MIGRATION_
 
 ## 3. Production Environment Variable Checklist (Names Only)
 
-Store real values in a secret manager or host-level restricted environment file (`chmod 600`), never in Git.
+Store real values in a secret manager or separate host-level restricted environment files (`chmod 600`, outside the release directories), never in Git.
+
+> **No deployed `.env` files:** `application.yaml` auto-imports `optional:file:.env[.properties]` and `FaceRecognitionService/config.py` auto-loads `SERVICE_DIR/.env` (`override=False`). Do **not** deploy `.env` files into either service's release directory, and keep backend and face-service environment files strictly separate so `FaceRecognitionService` never inherits backend `DB_*` variables.
+
+### Mandatory pre-start checks & validation boundary
+| Check | Enforced by App Startup? | Required Operator Preflight |
+|---|---|---|
+| `SPRING_PROFILES_ACTIVE=prod` | **No** (omitting it activates default profile where `AutomaticAbsenceScheduler` / `AutomaticAbsenceStartup` use `matchIfMissing = true`) | Confirm `SPRING_PROFILES_ACTIVE=prod` and explicit `APP_ABSENCE_STARTUP_ENABLED=false`, `APP_ABSENCE_SCHEDULER_ENABLED=false` before start. |
+| `DB_URL` `sslmode` value | **Yes** (`ProductionConfigValidator` requires `require`, `verify-ca`, or `verify-full`) | Also verify JDBC `sslrootcert` file exists, is readable by the service user, and passes a real TLS hostname handshake (not checked by `ProductionConfigValidator`). |
+| `FACE_DB_SSLMODE` & `FACE_DB_SSLROOTCERT` | **Yes** (`config.py` validates `FACE_DB_SSLMODE` and checks `FACE_DB_SSLROOTCERT` file readability for `verify-ca`/`verify-full`) | Verify real `psycopg2` TLS hostname handshake against staging PostgreSQL CA bundle. |
+| `DB_USERNAME`, `DB_PASSWORD`, `MAIL_USERNAME`, `MAIL_APP_PASSWORD`, `JWT_SECRET` | **Partial** (unresolved `${...}` fails Spring binding; `ProductionConfigValidator` does not check blank/weak values or JWT Base64 length) | Confirm non-blank credentials, Base64 `JWT_SECRET` (`>= 32` decoded bytes), and non-default staging database target. |
+| `FACE_RECOGNITION_URL` | **No** (defaults to `http://127.0.0.1:8000`) | Verify internal loopback target (or HTTPS/private TLS if ever moved off-host). |
+| `FACE_SERVICE_API_KEY` | **Partial** (each service checks `>= 32` chars independently) | Verify both services receive the exact same key value from the secret manager. |
+| `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS` | **Yes** (`ProductionConfigValidator` enforces non-local `https://`, no wildcards/blank entries) | Confirm values match the deployed staging frontend domain exactly. |
 
 ### Backend (`Spring Boot`, `SPRING_PROFILES_ACTIVE=prod`)
 Validated at startup by `ProductionConfigValidator` and `application-prod.yaml`:
@@ -92,7 +105,7 @@ Validated at startup by `ProductionConfigValidator` and `application-prod.yaml`:
 - `FACE_ENV=production`
 - `FACE_DOCS_ENABLED=false`
 - `FACE_ALLOWED_ORIGINS=` *(leave empty unless a documented browser requirement exists)*
-- `FACE_DB_HOST`, `FACE_DB_PORT`, `FACE_DB_NAME`, `FACE_DB_USER` (`<FACE_SVC_ROLE>`), `FACE_DB_PASSWORD`
+- `FACE_DB_HOST`, `FACE_DB_PORT`, `FACE_DB_NAME`, `FACE_DB_USER` (`<FACE_SVC_ROLE>`), `FACE_DB_PASSWORD` *(set every `FACE_DB_*` explicitly; `config.py` otherwise falls back to legacy `DB_*` variables and defaults `localhost:5432/attendance_db` as `postgres`)*
 - `FACE_DB_SSLMODE=verify-full` *(production rejects `disable`, `allow`, `prefer`; `verify-full` preferred over `require`)*
 - `FACE_DB_SSLROOTCERT=<PATH_TO_CA_BUNDLE>` *(required and verified readable at startup for `verify-ca` / `verify-full`)*
 - `FACE_SERVICE_API_KEY` — exact same `>= 32`-char secret as Backend
@@ -123,16 +136,20 @@ See [nginx-attendease.conf.template](nginx-attendease.conf.template) in this dir
 - [ ] Rehearse full schema bootstrap + role template on a **fresh, isolated** PostgreSQL 16 + `pgvector` scratch database.
 - [ ] Build **fresh** artifacts in clean CI/staging from reviewed commits — **never** deploy stale local `target/*.jar` or `Frontend/dist/`.
   - Backend: build with Maven (`package`) using Java 21. Default offline test runs execute H2-backed unit/integration tests only; `PostgresIntegrationTest` and `FullStackE2EWorkflowTest` are environment-gated (`PG_TEST_ENABLED=true`, etc.) and require isolated PostgreSQL 16 + `pgvector` test infrastructure.
-  - Frontend: build with `VITE_API_BASE_URL=https://<STAGING_API_HOST> npm run build` (hostname and optional `:port` only, no duplicate `https://`).
-  - Face service: install pinned dependencies from `requirements.txt` in a clean virtualenv/container (do not copy local `face_storage.json` or `.env`).
-- [ ] Confirm `APP_ABSENCE_STARTUP_ENABLED=false` and `APP_ABSENCE_SCHEDULER_ENABLED=false`.
+  - Frontend: build from a clean checkout with `VITE_API_BASE_URL=https://<STAGING_API_HOST> npm run build` (hostname and optional `:port` only, no duplicate `https://`; ensures `loadEnv` cannot pick up a local `.env` file).
+  - Frontend bundle scan: verify `dist/assets/*.js` contains the exact intended `https://<STAGING_API_HOST>` origin and does **not** contain `https://api.example.org`, `http://localhost`, `https://localhost`, `http://127.0.0.1`, `localhost:8081`, `127.0.0.1:8081`, `127.0.0.1:8000`, `[::1]`, or other loopback variants.
+  - Face service: install pinned dependencies from `requirements.txt` in a clean virtualenv/container (do not copy local `face_storage.json` or `.env`). `requirements.txt` declares no `python_requires`: confirm Linux wheel compatibility for the target OS/arch/Python version (e.g., `onnxruntime`, `insightface`, `opencv-python`, `psycopg2-binary`) and install OS shared libraries needed by non-headless `opencv-python` (e.g., `libGL` / `libglib2.0-0`) and ONNX Runtime.
+  - InsightFace model cache: `lifespan` loads `buffalo_l` on CPU at startup (default path `~/.insightface/models/buffalo_l`). Pre-warm the model directory, configure `HOME` explicitly for the non-login `systemd` service user, and ensure read permissions match that user (otherwise startup fails with `Model warm-up failed` when offline).
+- [ ] Confirm no `.env` file exists inside either deployed release directory, and verify backend and face-service `EnvironmentFile=` files are separate (`chmod 600`).
+- [ ] Confirm `SPRING_PROFILES_ACTIVE=prod`, `APP_ABSENCE_STARTUP_ENABLED=false`, and `APP_ABSENCE_SCHEDULER_ENABLED=false` are explicitly set (never rely on profile defaults alone).
+- [ ] Confirm explicit loopback binding: `SERVER_ADDRESS=127.0.0.1` for Spring Boot and `uvicorn main:app --host 127.0.0.1 --port 8000` for FastAPI.
 - [ ] Take a verified pre-deploy database backup (for upgrades).
 
 ### Start & Health Verification
 1. Apply any pending reviewed SQL scripts as `<MIGRATION_OWNER_ROLE>` before starting services.
-2. Start Face Recognition Service bound to `127.0.0.1:8000`.
-   - Verify readiness: `curl -sf http://127.0.0.1:8000/health` returns HTTP `200` with `"status":"UP"`, `"database":"UP"`, `"pgvector":"UP"`. (HTTP `503 DEGRADED` means DB or `pgvector` check failed.)
-3. Start Spring Boot backend bound to `127.0.0.1:8081` with `SPRING_PROFILES_ACTIVE=prod`.
+2. Start Face Recognition Service explicitly bound with `uvicorn main:app --host 127.0.0.1 --port 8000` (using its own `EnvironmentFile=`).
+   - Verify readiness: `curl -sf http://127.0.0.1:8000/health` returns HTTP `200` with `"status":"UP"`, `"database":"UP"`, `"pgvector":"UP"`. (HTTP `503 DEGRADED` means DB or `pgvector` check failed; note `lifespan` allows Uvicorn to start in `DEGRADED` state if DB init fails, so always gate rollout on HTTP `200`.)
+3. Start Spring Boot backend explicitly bound to `127.0.0.1:8081` (`SERVER_ADDRESS=127.0.0.1`) with `SPRING_PROFILES_ACTIVE=prod` (using its own `EnvironmentFile=`).
    - Verify liveness: `curl -sf http://127.0.0.1:8081/health` returns HTTP `200` with `{"status":"UP"}`.
    - **Important:** Spring Boot's `GET /health` is a **liveness endpoint only**. It confirms the HTTP process responds; it does **not** verify database, FastAPI, or SMTP readiness. Always verify those separately.
 4. Deploy built Frontend static bundle behind HTTPS reverse proxy and confirm security headers.
@@ -143,10 +160,10 @@ See [nginx-attendease.conf.template](nginx-attendease.conf.template) in this dir
 - [ ] Confirm ports `8081`, `8000`, and `5432` are unreachable from external networks.
 - [ ] Confirm `GET /api/students` without JWT returns `401 SESSION_EXPIRED`.
 - [ ] Confirm login, rate limiting (`429` from client IP, not shared proxy IP), and logout.
-- [ ] Confirm email delivery via ADMIN-only `POST /api/email/test` to a controlled staging inbox.
+- [ ] Confirm email delivery via ADMIN-only `POST /api/email/test?to=<STAGING_MAILBOX>` (and optionally `POST /api/email/test-absence-notification?to=<STAGING_MAILBOX>`) using **dedicated non-user staging mailboxes only**. Note that both endpoints echo the recipient address in the plain-text HTTP `200` response body.
 - [ ] Test teacher creation + email OTP + teacher activation + scoped class assignment access (including unassigned teacher denial).
 - [ ] Test student registration + face registration (including duplicate rejection at `0.55`) + face attendance recognition (`0.50`) + reports.
-- [ ] Inspect backend and face-service logs to confirm **no** secrets, JWTs, OTPs, activation tokens, passwords, or raw `DB_URL` strings appear.
+- [ ] Inspect backend and face-service logs to confirm **no** secrets, JWTs, API keys, OTPs, activation tokens, passwords, raw `DB_URL` strings, personal data, or unredacted exception stack traces (note `AutomaticAbsenceScheduler` and `AutomaticAbsenceStartup` pass full exception objects to `log.error` if enabled) appear.
 
 ### Legacy Account Note (Production Cutover)
 - Existing disabled accounts carrying legacy plaintext activation tokens will require re-issuance after cutover via ADMIN-only `POST /api/auth/users/{userId}/resend-activation` (enforces a **60-second per-user-ID cooldown**; competing calls within 60 seconds return HTTP `429`).
