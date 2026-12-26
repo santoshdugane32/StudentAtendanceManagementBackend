@@ -56,17 +56,15 @@ class FullStackE2EWorkflowTest {
 
     @DynamicPropertySource
     static void registerE2eProperties(DynamicPropertyRegistry registry) {
-        String host = System.getenv().getOrDefault("PG_TEST_HOST", "127.0.0.1");
-        String port = System.getenv().getOrDefault("PG_TEST_PORT", "55432");
+        String host = System.getenv().getOrDefault("PG_TEST_HOST", PostgresIntegrationTest.EXPECTED_TEST_HOST);
+        String port = System.getenv().getOrDefault("PG_TEST_PORT", String.valueOf(PostgresIntegrationTest.EXPECTED_TEST_PORT));
         String db = System.getenv().getOrDefault("PG_TEST_DB", EXPECTED_TEST_DB);
         String user = System.getenv().getOrDefault("PG_TEST_USER", "attendease_test");
         String password = System.getenv().getOrDefault("PG_TEST_PASSWORD", "");
 
-        if ("attendance_db".equalsIgnoreCase(db) || "5432".equals(port)) {
-            throw new IllegalStateException("Refusing to run E2E against live attendance_db or port 5432");
-        }
+        int validatedPort = PostgresIntegrationTest.validateTestTarget(host, port, db);
 
-        registry.add("spring.datasource.url", () -> "jdbc:postgresql://" + host + ":" + port + "/" + db);
+        registry.add("spring.datasource.url", () -> "jdbc:postgresql://" + PostgresIntegrationTest.EXPECTED_TEST_HOST + ":" + validatedPort + "/" + EXPECTED_TEST_DB);
         registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         registry.add("spring.datasource.username", () -> user);
         registry.add("spring.datasource.password", () -> password);
@@ -109,6 +107,7 @@ class FullStackE2EWorkflowTest {
         assertEquals(EXPECTED_TEST_DB, dbName);
         assertNotEquals("attendance_db", dbName);
         assertNotNull(port);
+        assertEquals(PostgresIntegrationTest.EXPECTED_TEST_PORT, port);
         assertNotEquals(5432, port);
 
         // Clean only the isolated test database tables.

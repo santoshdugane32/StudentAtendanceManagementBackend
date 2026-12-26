@@ -49,21 +49,43 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfEnvironmentVariable(named = "PG_TEST_ENABLED", matches = "true")
 class PostgresIntegrationTest {
 
-    private static final String EXPECTED_TEST_DB = "attendease_pgvector_test";
+    static final String EXPECTED_TEST_HOST = "127.0.0.1";
+    static final int EXPECTED_TEST_PORT = 55432;
+    static final String EXPECTED_TEST_DB = "attendease_pgvector_test";
+
+    static int validateTestTarget(String host, String rawPort, String db) {
+        if (!EXPECTED_TEST_HOST.equals(host)) {
+            throw new IllegalStateException("Refusing test connection: host must be exactly 127.0.0.1");
+        }
+        if (rawPort == null || rawPort.isEmpty()) {
+            throw new IllegalStateException("Refusing test connection: port must be a valid integer");
+        }
+        int port;
+        try {
+            port = Integer.parseInt(rawPort);
+        } catch (NumberFormatException ex) {
+            throw new IllegalStateException("Refusing test connection: port must be a valid integer");
+        }
+        if (!String.valueOf(EXPECTED_TEST_PORT).equals(rawPort) || port == 5432 || port != EXPECTED_TEST_PORT) {
+            throw new IllegalStateException("Refusing test connection: port must be exactly 55432");
+        }
+        if (!EXPECTED_TEST_DB.equals(db)) {
+            throw new IllegalStateException("Refusing test connection: database must be exactly attendease_pgvector_test");
+        }
+        return port;
+    }
 
     @DynamicPropertySource
     static void registerPostgresProperties(DynamicPropertyRegistry registry) {
-        String host = System.getenv().getOrDefault("PG_TEST_HOST", "127.0.0.1");
-        String port = System.getenv().getOrDefault("PG_TEST_PORT", "55432");
+        String host = System.getenv().getOrDefault("PG_TEST_HOST", EXPECTED_TEST_HOST);
+        String port = System.getenv().getOrDefault("PG_TEST_PORT", String.valueOf(EXPECTED_TEST_PORT));
         String db = System.getenv().getOrDefault("PG_TEST_DB", EXPECTED_TEST_DB);
         String user = System.getenv().getOrDefault("PG_TEST_USER", "attendease_test");
         String password = System.getenv().getOrDefault("PG_TEST_PASSWORD", "");
 
-        if ("attendance_db".equalsIgnoreCase(db) || "5432".equals(port)) {
-            throw new IllegalStateException("Refusing to run PostgreSQL integration tests against live database or port 5432");
-        }
+        int validatedPort = validateTestTarget(host, port, db);
 
-        registry.add("spring.datasource.url", () -> "jdbc:postgresql://" + host + ":" + port + "/" + db);
+        registry.add("spring.datasource.url", () -> "jdbc:postgresql://" + EXPECTED_TEST_HOST + ":" + validatedPort + "/" + EXPECTED_TEST_DB);
         registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         registry.add("spring.datasource.username", () -> user);
         registry.add("spring.datasource.password", () -> password);
@@ -102,6 +124,7 @@ class PostgresIntegrationTest {
         assertEquals(EXPECTED_TEST_DB, dbName, "Must connect only to isolated test database");
         assertNotEquals("attendance_db", dbName, "Must never connect to attendance_db");
         assertNotNull(port);
+        assertEquals(EXPECTED_TEST_PORT, port, "Must connect only to isolated PostgreSQL port 55432");
         assertNotEquals(5432, port, "Must never connect to live PostgreSQL port 5432");
     }
 
