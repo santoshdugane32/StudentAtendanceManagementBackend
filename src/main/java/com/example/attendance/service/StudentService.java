@@ -1,6 +1,7 @@
 
 package com.example.attendance.service;
 
+import com.example.attendance.dto.StudentUpdateRequest;
 import com.example.attendance.entity.Role;
 import com.example.attendance.entity.Student;
 import com.example.attendance.entity.User;
@@ -66,7 +67,8 @@ public class StudentService {
             );
         }
 
-        if (userRepository.existsByEmail(email)) {
+        if (userRepository.existsByEmail(email)
+                || userRepository.findByEmailIgnoreCase(email).isPresent()) {
             throw new DuplicateResourceException(
                     "This email already has a user account."
             );
@@ -86,8 +88,10 @@ public class StudentService {
         // Save the student profile.
         Student savedStudent = studentRepository.save(student);
 
-        // Generate a one-time activation token.
-        String token = UUID.randomUUID().toString();
+        // Generate a cryptographically secure one-time activation token;
+        // persist only its SHA-256 digest and email the raw token in the link.
+        String rawToken = AccountActivationService.generateRawToken();
+        String tokenHash = AccountActivationService.hashToken(rawToken);
 
         Instant expiry = Instant.now()
                 .plusSeconds(24 * 60 * 60);
@@ -98,7 +102,7 @@ public class StudentService {
         studentUser.setEmail(email);
         studentUser.setRole(Role.STUDENT);
         studentUser.setEnabled(false);
-        studentUser.setActivationToken(token);
+        studentUser.setActivationToken(tokenHash);
         studentUser.setActivationTokenExpiry(expiry);
 
         // A random password is replaced when the student activates.
@@ -113,7 +117,7 @@ public class StudentService {
         // Use the same activation page as teachers.
         String activationLink =
                 frontendUrl.replaceAll("/+$", "")
-                        + "/activate-account?token=" + token;
+                        + "/activate-account?token=" + rawToken;
 
         String emailBody =
                 "Hello " + name + ",\n\n"
@@ -154,30 +158,50 @@ public class StudentService {
                         ));
     }
 
-    public Student updateStudent(Long id, Student updatedStudent) {
+    @Transactional
+    public Student updateStudent(Long id, StudentUpdateRequest request) {
         Student existing = getStudentById(id);
 
-        if (updatedStudent.getEmail() != null && !updatedStudent.getEmail().isBlank()) {
-            String newEmail = updatedStudent.getEmail().trim().toLowerCase(Locale.ROOT);
-            boolean emailChanged = existing.getEmail() == null
-                    || !existing.getEmail().equalsIgnoreCase(newEmail);
+        if (request.email() == null || request.email().isBlank()) {
+            throw new IllegalArgumentException("Student email is required.");
+        }
 
-            if (emailChanged && studentRepository.findByEmailIgnoreCase(newEmail).isPresent()) {
+        String oldEmail = existing.getEmail() == null
+                ? null
+                : existing.getEmail().trim().toLowerCase(Locale.ROOT);
+        String newEmail = request.email().trim().toLowerCase(Locale.ROOT);
+        boolean emailChanged = oldEmail == null || !oldEmail.equals(newEmail);
+
+        if (emailChanged) {
+            if (studentRepository.findByEmailIgnoreCase(newEmail).isPresent()
+                    || userRepository.existsByEmail(newEmail)
+                    || userRepository.findByEmailIgnoreCase(newEmail).isPresent()) {
                 throw new DuplicateResourceException(
-                        "A student profile already exists for this email."
+                        "A student profile or account already exists for this email."
                 );
             }
 
-            existing.setEmail(newEmail);
-        } else {
-            existing.setEmail(updatedStudent.getEmail());
+            if (oldEmail != null && !oldEmail.isBlank()) {
+                userRepository.findByEmailIgnoreCase(oldEmail).ifPresent(linkedUser -> {
+                    if (linkedUser.getRole() != Role.STUDENT) {
+                        throw new IllegalStateException(
+                                "Cannot update email because the linked account is not a student account."
+                        );
+                    }
+                    linkedUser.setEmail(newEmail);
+                    userRepository.save(linkedUser);
+                });
+            }
         }
 
-        existing.setFullName(updatedStudent.getFullName());
-        existing.setDepartment(updatedStudent.getDepartment());
-        existing.setYear(updatedStudent.getYear());
-        existing.setSection(updatedStudent.getSection());
-        existing.setActive(updatedStudent.isActive());
+        existing.setFullName(request.fullName().trim());
+        existing.setEmail(newEmail);
+        existing.setDepartment(request.department());
+        existing.setYear(request.year());
+        existing.setSection(request.section());
+        if (request.active() != null) {
+            existing.setActive(request.active());
+        }
 
         return studentRepository.save(existing);
     }

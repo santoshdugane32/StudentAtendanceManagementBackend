@@ -1,8 +1,11 @@
 package com.example.attendance.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+
+import java.util.List;
 
 public record TeacherCreateRequest(
 
@@ -17,6 +20,12 @@ public record TeacherCreateRequest(
 
         @NotBlank(message = "Department is required")
         @Size(max = 100, message = "Department cannot exceed 100 characters")
-        String department
+        String department,
 
-) {}
+        List<@Valid TeacherAssignmentRequest> assignments
+
+) {
+    public TeacherCreateRequest(String name, String email, String department) {
+        this(name, email, department, List.of());
+    }
+}
