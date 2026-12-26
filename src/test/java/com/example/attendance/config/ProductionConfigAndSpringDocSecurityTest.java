@@ -1,5 +1,6 @@
 package com.example.attendance.config;
 
+import com.example.attendance.controller.HealthController;
 import com.example.attendance.entity.Role;
 import com.example.attendance.entity.User;
 import com.example.attendance.repository.UserRepository;
@@ -76,6 +77,7 @@ class ProductionConfigAndSpringDocSecurityTest {
 
         String secretSentinel = "synthetic-face-key-must-never-appear-in-errors";
         MockEnvironment partialBlankEnv = new MockEnvironment()
+                .withProperty("spring.datasource.url", "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca.pem")
                 .withProperty("app.frontend-url", "   ")
                 .withProperty("app.cors.allowed-origins", " , ")
                 .withProperty("face.recognition.api-key", secretSentinel);
@@ -87,11 +89,13 @@ class ProductionConfigAndSpringDocSecurityTest {
         );
         assertTrue(partialEx.getMessage().contains("FRONTEND_URL"));
         assertTrue(partialEx.getMessage().contains("CORS_ALLOWED_ORIGINS"));
+        assertFalse(partialEx.getMessage().contains("DB_URL"));
         assertFalse(partialEx.getMessage().contains("FACE_SERVICE_API_KEY"));
         assertFalse(partialEx.getMessage().contains(secretSentinel));
 
         String shortKeySentinel = "short-key-never-echo";
         MockEnvironment shortKeyEnv = new MockEnvironment()
+                .withProperty("spring.datasource.url", "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full")
                 .withProperty("app.frontend-url", "https://app.example.org")
                 .withProperty("app.cors.allowed-origins", "https://app.example.org")
                 .withProperty("face.recognition.api-key", shortKeySentinel);
@@ -107,8 +111,9 @@ class ProductionConfigAndSpringDocSecurityTest {
     @Test
     void productionValidatorAcceptsValidSettingsAndRejectsUnresolvedPlaceholders() {
         MockEnvironment validEnv = new MockEnvironment()
+                .withProperty("spring.datasource.url", "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds.pem")
                 .withProperty("app.frontend-url", "https://app.example.org")
-                .withProperty("app.cors.allowed-origins", "https://app.example.org")
+                .withProperty("app.cors.allowed-origins", "https://app.example.org, https://admin.college.edu.in")
                 .withProperty("face.recognition.api-key", "synthetic-valid-service-key-value");
         assertDoesNotThrow(() -> new ProductionConfigValidator(validEnv).afterPropertiesSet());
 
@@ -136,9 +141,163 @@ class ProductionConfigAndSpringDocSecurityTest {
             ctx.register(ProductionConfigValidator.class);
             BeanCreationException ex = assertThrows(BeanCreationException.class, ctx::refresh);
             assertInstanceOf(IllegalStateException.class, ex.getCause());
+            assertTrue(ex.getCause().getMessage().contains("DB_URL"));
             assertTrue(ex.getCause().getMessage().contains("FRONTEND_URL"));
             assertTrue(ex.getCause().getMessage().contains("CORS_ALLOWED_ORIGINS"));
             assertTrue(ex.getCause().getMessage().contains("FACE_SERVICE_API_KEY"));
+        }
+    }
+
+    @Test
+    void productionValidatorEnforcesHttpsNonLocalUrlsAndRejectsMalformedOrWildcardOrigins() {
+        String validDb = "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full";
+        String validKey = "synthetic-valid-service-key-value";
+
+        // Multiple valid public HTTPS origins succeed (including unfamiliar public domains).
+        assertDoesNotThrow(() -> new ProductionConfigValidator(new MockEnvironment()
+                .withProperty("spring.datasource.url", validDb)
+                .withProperty("app.frontend-url", "https://portal.unknown-campus.ac.in")
+                .withProperty("app.cors.allowed-origins",
+                        "https://portal.unknown-campus.ac.in,https://faculty.other-domain.io:8443")
+                .withProperty("face.recognition.api-key", validKey))
+                .afterPropertiesSet());
+
+        // Reject invalid FRONTEND_URL values.
+        for (String badFrontend : new String[]{
+                "http://app.example.org",
+                "https://localhost:5173",
+                "https://sub.localhost",
+                "https://127.0.0.1:5173",
+                "https://127.0.1.1",
+                "https://0.0.0.0",
+                "https://[::1]:5173",
+                "https://*.example.org",
+                "https://user:pass@app.example.org",
+                "not-a-url",
+                "https:///missing-host",
+                "ftp://app.example.org"
+        }) {
+            IllegalStateException ex = assertThrows(
+                    IllegalStateException.class,
+                    () -> new ProductionConfigValidator(new MockEnvironment()
+                            .withProperty("spring.datasource.url", validDb)
+                            .withProperty("app.frontend-url", badFrontend)
+                            .withProperty("app.cors.allowed-origins", "https://app.example.org")
+                            .withProperty("face.recognition.api-key", validKey))
+                            .afterPropertiesSet(),
+                    "Expected rejection for FRONTEND_URL=" + badFrontend
+            );
+            assertTrue(ex.getMessage().contains("FRONTEND_URL"));
+            assertFalse(ex.getMessage().contains(badFrontend));
+        }
+
+        // Reject invalid CORS_ALLOWED_ORIGINS values (including blank entries, trailing comma, paths, wildcards).
+        for (String badCors : new String[]{
+                "http://app.example.org",
+                "https://app.example.org,http://admin.example.org",
+                "https://localhost:5173",
+                "https://127.0.0.1",
+                "https://[::1]",
+                "*",
+                "https://*.example.org",
+                "https://app.example.org, ,https://admin.example.org",
+                "https://app.example.org,",
+                ",https://app.example.org",
+                "https://app.example.org/path",
+                "https://app.example.org?query=1",
+                "https://user:pass@app.example.org",
+                "not-a-url"
+        }) {
+            IllegalStateException ex = assertThrows(
+                    IllegalStateException.class,
+                    () -> new ProductionConfigValidator(new MockEnvironment()
+                            .withProperty("spring.datasource.url", validDb)
+                            .withProperty("app.frontend-url", "https://app.example.org")
+                            .withProperty("app.cors.allowed-origins", badCors)
+                            .withProperty("face.recognition.api-key", validKey))
+                            .afterPropertiesSet(),
+                    "Expected rejection for CORS_ALLOWED_ORIGINS=" + badCors
+            );
+            assertTrue(ex.getMessage().contains("CORS_ALLOWED_ORIGINS"));
+        }
+    }
+
+    @Test
+    void productionValidatorEnforcesPostgresTlsModesAndNeverLeaksDbUrlSecrets() {
+        String validFrontend = "https://app.example.org";
+        String validCors = "https://app.example.org";
+        String validKey = "synthetic-valid-service-key-value";
+
+        // Supported TLS modes succeed (verify-full with trusted CA cert is preferred in production).
+        for (String validDbUrl : new String[]{
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=require",
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-ca&sslrootcert=/etc/ssl/ca.pem",
+                "jdbc:postgresql://db.example.org:5432/appdb?ApplicationName=attendease&sslmode=verify-full&sslrootcert=/etc/ssl/rds-bundle.pem&connectTimeout=10",
+                "jdbc:postgresql://db.example.org/appdb?sslmode=VERIFY-FULL&prepareThreshold=5"
+        }) {
+            assertDoesNotThrow(() -> new ProductionConfigValidator(new MockEnvironment()
+                    .withProperty("spring.datasource.url", validDbUrl)
+                    .withProperty("app.frontend-url", validFrontend)
+                    .withProperty("app.cors.allowed-origins", validCors)
+                    .withProperty("face.recognition.api-key", validKey))
+                    .afterPropertiesSet(),
+                    "Expected acceptance for DB_URL=" + validDbUrl);
+        }
+
+        // Weak, missing, duplicate, malformed, or unknown TLS configurations fail without leaking values.
+        String secretQuerySentinel = "super-secret-db-password-sentinel";
+        for (String badDbUrl : new String[]{
+                "jdbc:postgresql://db.example.org:5432/appdb",
+                "jdbc:postgresql://db.example.org:5432/appdb?",
+                "jdbc:postgresql://db.example.org:5432/appdb?password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=disable&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=allow&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=prefer&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=unknown&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full&sslmode=disable&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full&badpair&password=" + secretQuerySentinel,
+                "jdbc:postgresql://db.example.org:5432/appdb?sslmode=verify-full#frag",
+                "jdbc:postgresql:///appdb?sslmode=verify-full",
+                "jdbc:postgresql://db.example.org:5432/?sslmode=verify-full",
+                "jdbc:h2:mem:testdb?sslmode=verify-full",
+                "not-a-jdbc-url-" + secretQuerySentinel
+        }) {
+            IllegalStateException ex = assertThrows(
+                    IllegalStateException.class,
+                    () -> new ProductionConfigValidator(new MockEnvironment()
+                            .withProperty("spring.datasource.url", badDbUrl)
+                            .withProperty("app.frontend-url", validFrontend)
+                            .withProperty("app.cors.allowed-origins", validCors)
+                            .withProperty("face.recognition.api-key", validKey))
+                            .afterPropertiesSet(),
+                    "Expected rejection for DB_URL=" + badDbUrl
+            );
+            assertTrue(ex.getMessage().contains("DB_URL"));
+            assertFalse(ex.getMessage().contains(badDbUrl));
+            assertFalse(ex.getMessage().contains(secretQuerySentinel));
+            assertFalse(ex.getMessage().contains("db.example.org"));
+            assertFalse(ex.getMessage().contains("appdb"));
+            assertFalse(ex.getMessage().contains("password="));
+        }
+    }
+
+    @Test
+    void productionValidatorDoesNotActivateOutsideProdProfile() {
+        StandardEnvironment devEnv = new StandardEnvironment();
+        devEnv.setActiveProfiles("dev");
+        devEnv.getPropertySources().addFirst(new MapPropertySource("devProps", Map.of(
+                "spring.datasource.url", "jdbc:postgresql://localhost:5432/attendance_db",
+                "app.frontend-url", "http://localhost:5173",
+                "app.cors.allowed-origins", "http://localhost:5173",
+                "face.recognition.api-key", ""
+        )));
+
+        try (AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext()) {
+            ctx.setEnvironment(devEnv);
+            ctx.register(ProductionConfigValidator.class);
+            assertDoesNotThrow(ctx::refresh);
+            assertEquals(0, ctx.getBeanNamesForType(ProductionConfigValidator.class).length);
         }
     }
 
@@ -263,6 +422,32 @@ class ProductionConfigAndSpringDocSecurityTest {
         ));
     }
 
+    @Test
+    void healthEndpointAllowsAnonymousGetLivenessWithoutWeakeningProtectedRoutes() throws Exception {
+        try (AnnotationConfigWebApplicationContext ctx = createSecurityContext(Map.of())) {
+            MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(ctx)
+                    .addFilters(ctx.getBean("springSecurityFilterChain", Filter.class))
+                    .build();
+
+            mockMvc.perform(get("/health"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("UP"));
+
+            // Only GET /health is public; other methods and protected APIs still require auth.
+            mockMvc.perform(post("/health"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("SESSION_EXPIRED"));
+
+            mockMvc.perform(get("/api/students"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("SESSION_EXPIRED"));
+
+            mockMvc.perform(get("/api/teachers"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("SESSION_EXPIRED"));
+        }
+    }
+
     private void assertDocsRequireAuth(Map<String, Object> docProps) throws Exception {
         try (AnnotationConfigWebApplicationContext ctx = createSecurityContext(docProps)) {
             MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(ctx)
@@ -298,7 +483,7 @@ class ProductionConfigAndSpringDocSecurityTest {
         AnnotationConfigWebApplicationContext ctx = new AnnotationConfigWebApplicationContext();
         ctx.setServletContext(new MockServletContext());
         ctx.setEnvironment(env);
-        ctx.register(TestWebSecurityConfig.class, SecurityConfig.class, SyntheticEndpointsController.class);
+        ctx.register(TestWebSecurityConfig.class, SecurityConfig.class, HealthController.class, SyntheticEndpointsController.class);
         ctx.refresh();
         return ctx;
     }
