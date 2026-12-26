@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -22,8 +24,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 @Service
@@ -31,6 +35,7 @@ public class AccountActivationService {
 
     static final long ACTIVATION_TTL_SECONDS = 24L * 60 * 60;
     static final Duration RESEND_COOLDOWN = Duration.ofSeconds(60);
+    static final int PRUNE_THRESHOLD = 1_000;
 
     private static final int TOKEN_BYTE_LENGTH = 32;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -170,54 +175,104 @@ public class AccountActivationService {
         }
 
         Instant now = clock.instant();
-        enforceResendCooldown(userId, now);
+        pruneExpiredCooldowns(now);
+        Instant previousResend = reserveCooldown(userId, now);
 
-        String rawToken = generateRawToken();
-        String tokenHash = hashToken(rawToken);
-        Instant expiry = now.plusSeconds(ACTIVATION_TTL_SECONDS);
-
-        // Update only activation token & expiry; preserve all other user fields.
-        user.setActivationToken(tokenHash);
-        user.setActivationTokenExpiry(expiry);
-        userRepository.saveAndFlush(user);
-
-        lastResendByUserId.put(userId, now);
-
-        String activationLink =
-                frontendUrl.replaceAll("/+$", "")
-                        + "/activate-account?token=" + rawToken;
-
-        String roleLabel = user.getRole() == Role.TEACHER ? "teacher" : "student";
-        String subject = user.getRole() == Role.TEACHER
-                ? "AttendEase - Activate Your Teacher Account"
-                : "AttendEase - Activate Your Student Account";
-        String emailBody =
-                "Hello " + user.getName() + ",\n\n"
-                        + "A new activation link has been issued for your AttendEase "
-                        + roleLabel + " account.\n\n"
-                        + "Open the following link to set your password:\n"
-                        + activationLink + "\n\n"
-                        + "This link expires in 24 hours and can be used only once.\n"
-                        + "Any previous activation link is no longer valid.\n"
-                        + "If you were not expecting this email, please contact your administrator.";
+        AtomicBoolean released = new AtomicBoolean(false);
+        Runnable releaseReservation = () -> {
+            if (released.compareAndSet(false, true)) {
+                restoreCooldown(userId, now, previousResend);
+            }
+        };
 
         try {
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                            releaseReservation.run();
+                        }
+                    }
+                });
+            }
+
+            String rawToken = generateRawToken();
+            String tokenHash = hashToken(rawToken);
+            Instant expiry = now.plusSeconds(ACTIVATION_TTL_SECONDS);
+
+            // Update only activation token & expiry; preserve all other user fields.
+            user.setActivationToken(tokenHash);
+            user.setActivationTokenExpiry(expiry);
+            userRepository.saveAndFlush(user);
+
+            String activationLink =
+                    frontendUrl.replaceAll("/+$", "")
+                            + "/activate-account?token=" + rawToken;
+
+            String roleLabel = user.getRole() == Role.TEACHER ? "teacher" : "student";
+            String subject = user.getRole() == Role.TEACHER
+                    ? "AttendEase - Activate Your Teacher Account"
+                    : "AttendEase - Activate Your Student Account";
+            String emailBody =
+                    "Hello " + user.getName() + ",\n\n"
+                            + "A new activation link has been issued for your AttendEase "
+                            + roleLabel + " account.\n\n"
+                            + "Open the following link to set your password:\n"
+                            + activationLink + "\n\n"
+                            + "This link expires in 24 hours and can be used only once.\n"
+                            + "Any previous activation link is no longer valid.\n"
+                            + "If you were not expecting this email, please contact your administrator.";
+
             emailService.sendEmail(user.getEmail(), subject, emailBody);
-        } catch (RuntimeException ex) {
-            lastResendByUserId.remove(userId, now);
+
+            log.info("Resent activation link for userId={} (role={})", user.getId(), user.getRole());
+            return "A new activation link has been sent to the user's email.";
+        } catch (RuntimeException | Error ex) {
+            releaseReservation.run();
             throw ex;
         }
-
-        log.info("Resent activation link for userId={} (role={})", user.getId(), user.getRole());
-        return "A new activation link has been sent to the user's email.";
     }
 
-    private void enforceResendCooldown(Long userId, Instant now) {
-        Instant previous = lastResendByUserId.get(userId);
-        if (previous != null && Duration.between(previous, now).compareTo(RESEND_COOLDOWN) < 0) {
+    int getLastResendCacheSize() {
+        return lastResendByUserId.size();
+    }
+
+    private boolean isInCooldown(Instant previous, Instant now) {
+        return previous != null && Duration.between(previous, now).compareTo(RESEND_COOLDOWN) < 0;
+    }
+
+    private void pruneExpiredCooldowns(Instant now) {
+        if (lastResendByUserId.size() <= PRUNE_THRESHOLD) {
+            return;
+        }
+        lastResendByUserId.entrySet().removeIf(entry -> !isInCooldown(entry.getValue(), now));
+    }
+
+    private Instant reserveCooldown(Long userId, Instant now) {
+        Instant[] previousHolder = new Instant[1];
+        boolean[] acquired = new boolean[1];
+
+        lastResendByUserId.compute(userId, (id, existing) -> {
+            if (isInCooldown(existing, now)) {
+                return existing;
+            }
+            previousHolder[0] = existing;
+            acquired[0] = true;
+            return now;
+        });
+
+        if (!acquired[0]) {
             throw new TooManyRequestsException(
                     "Please wait before resending another activation link."
             );
         }
+        return previousHolder[0];
+    }
+
+    private void restoreCooldown(Long userId, Instant reserved, Instant previous) {
+        lastResendByUserId.compute(userId, (id, current) ->
+                Objects.equals(current, reserved) ? previous : current
+        );
     }
 }
