@@ -1,0 +1,129 @@
+# Isolated production Docker Compose stack for AttendEase on AWS EC2.
+# Completely separate from any other stack (e.g., LUXORA): dedicated network,
+# container names, and named volumes.
+#
+# Prerequisites on the EC2 host (outside Git):
+#   - /etc/attendease/backend.env   (chmod 600, see .env.example)
+#   - /etc/attendease/face.env      (chmod 600, see FaceRecognitionService/.env.example)
+#   - /etc/attendease/pg.env        (chmod 600, POSTGRES_DB / POSTGRES_USER / POSTGRES_PASSWORD)
+#   - /etc/attendease/tls/          (ca.crt world-readable 644; server.crt 644; server.key 600 owned by uid 999)
+#
+# Security:
+#   - PostgreSQL (5432) and Face service (8000) are NEVER published to the host/public internet.
+#   - Backend binds strictly to 127.0.0.1:8081 behind the TLS reverse proxy (Caddy/Nginx).
+#   - Automatic absence processing remains disabled until explicitly approved.
+
+services:
+  attendease-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: attendease-postgres
+    restart: unless-stopped
+    env_file:
+      - ${PG_ENV_FILE:-/etc/attendease/pg.env}
+    command:
+      - "postgres"
+      - "-c"
+      - "ssl=on"
+      - "-c"
+      - "ssl_cert_file=/etc/pg-tls/server.crt"
+      - "-c"
+      - "ssl_key_file=/etc/pg-tls/server.key"
+      - "-c"
+      - "ssl_ca_file=/etc/pg-tls/ca.crt"
+    expose:
+      - "5432"
+    volumes:
+      - attendease_pgdata:/var/lib/postgresql/data
+      - ${TLS_DIR:-/etc/attendease/tls}/ca.crt:/etc/pg-tls/ca.crt:ro
+      - ${TLS_DIR:-/etc/attendease/tls}/server.crt:/etc/pg-tls/server.crt:ro
+      - ${TLS_DIR:-/etc/attendease/tls}/server.key:/etc/pg-tls/server.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-postgres}\" -d \"$${POSTGRES_DB:-attendance_db}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - attendease-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  attendease-face:
+    image: ${FACE_IMAGE:-attendease-face:latest}
+    build:
+      context: ../../FaceRecognitionService
+      dockerfile: Dockerfile
+    container_name: attendease-face
+    restart: unless-stopped
+    env_file:
+      - ${FACE_ENV_FILE:-/etc/attendease/face.env}
+    environment:
+      FACE_ENV: production
+      FACE_DOCS_ENABLED: "false"
+      FACE_ALLOWED_ORIGINS: ""
+      FACE_DB_HOST: attendease-postgres
+      FACE_DB_PORT: "5432"
+      FACE_DB_SSLMODE: verify-full
+      FACE_DB_SSLROOTCERT: /etc/attendease/ca.crt
+      FACE_SIMILARITY_THRESHOLD: "0.50"
+      FACE_DUPLICATE_THRESHOLD: "0.55"
+    expose:
+      - "8000"
+    volumes:
+      - attendease_face_models:/home/attendease/.insightface
+      - ${TLS_DIR:-/etc/attendease/tls}/ca.crt:/etc/attendease/ca.crt:ro
+    depends_on:
+      attendease-postgres:
+        condition: service_healthy
+    networks:
+      - attendease-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  attendease-backend:
+    image: ${BACKEND_IMAGE:-attendease-backend:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: attendease-backend
+    restart: unless-stopped
+    env_file:
+      - ${BACKEND_ENV_FILE:-/etc/attendease/backend.env}
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_PORT: "8081"
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      FACE_RECOGNITION_URL: http://attendease-face:8000
+      APP_ABSENCE_STARTUP_ENABLED: "false"
+      APP_ABSENCE_SCHEDULER_ENABLED: "false"
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ${TLS_DIR:-/etc/attendease/tls}/ca.crt:/etc/attendease/ca.crt:ro
+    depends_on:
+      attendease-postgres:
+        condition: service_healthy
+      attendease-face:
+        condition: service_healthy
+    networks:
+      - attendease-internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  attendease_pgdata:
+  attendease_face_models:
+
+networks:
+  attendease-internal:
+    name: attendease-internal
+    driver: bridge

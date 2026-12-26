@@ -1,0 +1,26 @@
+# AttendEase Backend HTTPS Reverse Proxy Template (Caddy — automatic Let's Encrypt TLS)
+#
+# Replace <API_DOMAIN> with the real approved HTTPS domain pointing to this EC2 host's public IP.
+# Requires ports 80 and 443 open on the EC2 security group.
+# Does NOT expose PostgreSQL (5432) or Face Recognition Service (8000).
+
+<API_DOMAIN> {
+    encode gzip
+
+    request_body {
+        max_size 6MB
+    }
+
+    @swagger path /swagger-ui* /v3/api-docs*
+    respond @swagger 404
+
+    reverse_proxy 127.0.0.1:8081 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        transport http {
+            read_timeout 60s
+        }
+    }
+}
